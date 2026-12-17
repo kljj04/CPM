@@ -22,7 +22,7 @@ STATIC BOOLEAN IsExplicit(CPM_BUILD_MODE Mode)
     return Mode == BUILD_MAKEFILE_EXPLICIT || Mode == BUILD_CMAKE_EXPLICIT;
 }
 
-STATIC BOOLEAN ResolveGeneratePath(CPM_CONFIG *Config)
+STATIC BOOLEAN ResolveGeneratePath(CPM_INIT_CONFIG *Config)
 {
     USIZE Length          = Config->BuildPath.Length;
     USIZE DirectoryLength = 0;
@@ -40,7 +40,77 @@ STATIC BOOLEAN ResolveGeneratePath(CPM_CONFIG *Config)
     return CPStringInsert(&Config->GeneratePath, 0, Config->BuildPath.Data, DirectoryLength) && CPStringAppend(&Config->GeneratePath, FileName);
 }
 
-STATIC BOOLEAN ReadConfig(CPM_CONFIG *Config, CPM_STRING *Buffer)
+STATIC BOOLEAN ReadBuildCommand(CPM_INIT_CONFIG *Config, CPM_STRING *Buffer)
+{
+    CPM_STRING *Command = &Config->BuildCommand;
+    BOOLEAN Makefile = IsMakefile(Config->Mode);
+    CSTRING8 Path = Config->BuildPath.Data;
+    USIZE Length = Config->BuildPath.Length;
+
+    if (!Makefile)
+    {
+        while (Length && Path[Length - 1] != '/' && Path[Length - 1] != '\\')
+        {
+            Length--;
+        }
+        if (!Length)
+        {
+            Path   = ".";
+            Length = 1;
+        }
+    }
+
+#ifdef _WIN32
+    if (!CPStringAppend(Command, Makefile ? "make -f \"" : "cmake -S \""))
+    {
+        return FALSE;
+    }
+    for (USIZE Index = 0; Index < Length; Index++)
+    {
+        CHAR8 Character = Path[Index] == '\\' ? '/' : Path[Index];
+        if (!CPStringInsert(Command, Command->Length, &Character, 1))
+        {
+            return FALSE;
+        }
+    }
+    CSTRING8 Options = Makefile ? "\" -j%NUMBER_OF_PROCESSORS%" : "\" -B build && cmake --build build --parallel";
+#else
+    if (!CPStringAppend(Command, Makefile ? "make -f '" : "cmake -S '"))
+    {
+        return FALSE;
+    }
+    for (USIZE Index = 0; Index < Length; Index++)
+    {
+        CSTRING8 Character = Path + Index;
+        CSTRING8 Text = *Character == '\'' ? "'\\''" : Character;
+        USIZE Count = Text == Character ? 1 : 4;
+        if (!CPStringInsert(Command, Command->Length, Text, Count))
+        {
+            return FALSE;
+        }
+    }
+    CSTRING8 Options = Makefile ? "' -j$(nproc)" : "' -B build && cmake --build build --parallel";
+#endif
+    if (!CPStringAppend(Command, Options))
+    {
+        return FALSE;
+    }
+
+    printf(COLOR_PROMPT "Build Command [%s]:" ANSI_RESET " ", Command->Data);
+    if (!CPReadLine(Buffer))
+    {
+        return FALSE;
+    }
+
+    if (Buffer->Length)
+    {
+        CPStringFree(Command);
+        return CPStringAppend(Command, Buffer->Data);
+    }
+    return TRUE;
+}
+
+STATIC BOOLEAN ReadConfig(CPM_INIT_CONFIG *Config, CPM_STRING *Buffer)
 {
     CHAR8 *EndPtr;
     LONG   Choice;
@@ -100,6 +170,11 @@ STATIC BOOLEAN ReadConfig(CPM_CONFIG *Config, CPM_STRING *Buffer)
         return FALSE;
     }
 
+    if (!ReadBuildCommand(Config, Buffer))
+    {
+        return FALSE;
+    }
+
     if (!ResolveGeneratePath(Config))
     {
         fprintf(stderr, COLOR_ERROR "Error:" ANSI_RESET " Invalid build file path.\n");
@@ -115,7 +190,7 @@ STATIC BOOLEAN ReadConfig(CPM_CONFIG *Config, CPM_STRING *Buffer)
     return TRUE;
 }
 
-STATIC BOOLEAN GenerateConfig(CONST CPM_CONFIG *Config)
+STATIC BOOLEAN GenerateConfig(CONST CPM_INIT_CONFIG *Config)
 {
     FILE *File = fopen("CPM.cfg", "w");
 
@@ -142,13 +217,13 @@ STATIC BOOLEAN GenerateConfig(CONST CPM_CONFIG *Config)
 
     if (Result && Config->Mode != BUILD_MANUAL)
     {
-        if (fprintf(File, "Path = %s\n", Config->BuildPath.Data) < 0)
+        if (fprintf(File, "Path = %s\nCommand = %s\n", Config->BuildPath.Data, Config->BuildCommand.Data) < 0)
         {
             Result = FALSE;
         }
     }
 
-    if (Result && fprintf(File, "\n[Dependencies]\n") < 0)
+    if (Result && fprintf(File, "\n[Paths]\nSources =\nIncludes =\n\n[Dependencies]\n") < 0)
     {
         Result = FALSE;
     }
@@ -161,7 +236,7 @@ STATIC BOOLEAN GenerateConfig(CONST CPM_CONFIG *Config)
     return Result;
 }
 
-STATIC BOOLEAN GenerateMakefile(CONST CPM_CONFIG *Config)
+STATIC BOOLEAN GenerateMakefile(CONST CPM_INIT_CONFIG *Config)
 {
     FILE *File = fopen(Config->GeneratePath.Data, "wx");
 
@@ -202,7 +277,7 @@ STATIC BOOLEAN GenerateMakefile(CONST CPM_CONFIG *Config)
     return Result;
 }
 
-STATIC BOOLEAN GenerateCMake(CONST CPM_CONFIG *Config)
+STATIC BOOLEAN GenerateCMake(CONST CPM_INIT_CONFIG *Config)
 {
     FILE *File = fopen(Config->GeneratePath.Data, "wx");
 
@@ -249,7 +324,7 @@ STATIC BOOLEAN GenerateCMake(CONST CPM_CONFIG *Config)
 
 INT32 CPMInit(VOID)
 {
-    CPM_CONFIG Config           = {0};
+    CPM_INIT_CONFIG Config           = {0};
     CPM_STRING Buffer           = {0};
     INT32      Result           = CPM_ERROR;
     BOOLEAN    BuildFileCreated = FALSE;
@@ -347,6 +422,7 @@ Cleanup:
     CPStringFree(&Config.Version);
     CPStringFree(&Config.Description);
     CPStringFree(&Config.BuildPath);
+    CPStringFree(&Config.BuildCommand);
     CPStringFree(&Config.GeneratePath);
     return Result;
 }

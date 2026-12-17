@@ -22,8 +22,9 @@ typedef struct
     CPM_STRING     Version;
     CPM_STRING     Description;
     CPM_STRING     BuildPath;
+    CPM_STRING     BuildCommand;
     CPM_STRING     GeneratePath;
     CPM_BUILD_MODE Mode;
-} CPM_CONFIG;
+} CPM_INIT_CONFIG;
 
 INT32 CPMInit(VOID);
