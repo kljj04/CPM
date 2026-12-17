@@ -1,0 +1,46 @@
+# .clang-format
+# LineOS Project
+# Copyright (C) 2026 LineOS Developer kljj04
+
+BasedOnStyle: LLVM
+IndentWidth: 4
+TabWidth: 4
+UseTab: Never
+ColumnLimit: 12000
+PointerAlignment: Right
+DerivePointerAlignment: false
+AllowShortFunctionsOnASingleLine: Empty
+AlwaysBreakAfterReturnType: None
+BinPackParameters: BinPack
+BinPackArguments: false
+BinPackLongBracedList: false
+AllowAllArgumentsOnNextLine: true
+Cpp11BracedListStyle: true
+BreakBeforeBraces: Allman
+AlignArrayOfStructures: Left
+SpaceBeforeParens: ControlStatements
+SpaceAfterCStyleCast: true
+AlignConsecutiveAssignments:
+    Enabled: true
+    AcrossEmptyLines: false
+    AcrossComments: false
+    AlignCompound: false
+    PadOperators: true
+AlignConsecutiveDeclarations:
+    Enabled: true
+    AcrossEmptyLines: false
+    AcrossComments: false
+    AlignFunctionPointers: true
+    PadOperators: true
+AlignConsecutiveMacros:
+    Enabled: true
+    AcrossEmptyLines: false
+    AcrossComments: false
+    AlignCompound: false
+    AlignFunctionPointers: false
+    PadOperators: false
+SortIncludes: false
+AttributeMacros: [ '__attribute__' ]
+StatementMacros: [ 'CLI', 'HLT' ]
+IndentCaseLabels: true
+AlignEscapedNewlines: DontAlign
