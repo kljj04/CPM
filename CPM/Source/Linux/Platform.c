@@ -3,9 +3,7 @@
 // Copyright (C) 2026 CPM Developer kljj04
 
 #include <sys/stat.h>
-#include <errno.h>
-#include <Platform.h>
-#include <stdio.h>
+#include <StdInc.h>
 
 INT32 LinuxCreateDirectory(CSTRING8 Path)
 {

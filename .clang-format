@@ -6,7 +6,7 @@ BasedOnStyle: LLVM
 IndentWidth: 4
 TabWidth: 4
 UseTab: Never
-ColumnLimit: 12000
+ColumnLimit: 0
 PointerAlignment: Right
 DerivePointerAlignment: false
 AllowShortFunctionsOnASingleLine: Empty
@@ -40,7 +40,6 @@ AlignConsecutiveMacros:
     AlignFunctionPointers: false
     PadOperators: false
 SortIncludes: false
-AttributeMacros: [ '__attribute__' ]
-StatementMacros: [ 'CLI', 'HLT' ]
+AttributeMacros: [ 'PACKED', 'NORETURN', 'MS_ABI', 'SYSV_ABI' ]
 IndentCaseLabels: true
 AlignEscapedNewlines: DontAlign

@@ -4,14 +4,11 @@
 
 #pragma once
 
-#include <Types.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <unistd.h>
+#include <StdInc.h>
 
-#define ANSI_RESET     "\033[0m"
-#define ANSI_BOLD      "\033[1m"
-#define ANSI_DIM       "\033[2m"
+#define ANSI_RESET "\033[0m"
+#define ANSI_BOLD  "\033[1m"
+#define ANSI_DIM   "\033[2m"
 
 #define CM_ROSEWATER "\033[38;2;245;224;220m"
 #define CM_FLAMINGO  "\033[38;2;242;205;205m"
@@ -28,18 +25,21 @@
 #define CM_BLUE      "\033[38;2;137;180;250m"
 #define CM_LAVENDER  "\033[38;2;180;190;254m"
 
-#define CM_TEXT      "\033[38;2;205;214;244m"
-#define CM_SUBTEXT   "\033[38;2;166;173;200m"
-#define CM_OVERLAY   "\033[38;2;108;112;134m"
+#define CM_TEXT    "\033[38;2;205;214;244m"
+#define CM_SUBTEXT "\033[38;2;166;173;200m"
+#define CM_OVERLAY "\033[38;2;108;112;134m"
 
-#define COLOR_BRAND    ANSI_BOLD CM_MAUVE
-#define COLOR_INFO     CM_BLUE
-#define COLOR_SUCCESS  CM_GREEN
-#define COLOR_WARN     CM_YELLOW
-#define COLOR_ERROR    ANSI_BOLD CM_RED
-#define COLOR_PKG      CM_TEAL
-#define COLOR_VER      CM_PEACH
-#define COLOR_DIM      CM_OVERLAY
+#define COLOR_BRAND   ANSI_BOLD CM_MAUVE
+#define COLOR_INFO    CM_BLUE
+#define COLOR_SUCCESS CM_GREEN
+#define COLOR_WARN    CM_YELLOW
+#define COLOR_ERROR   ANSI_BOLD CM_RED
+#define COLOR_PKG     CM_TEAL
+#define COLOR_VER     CM_PEACH
+#define COLOR_DIM     CM_OVERLAY
+#define COLOR_SECTION ANSI_BOLD CM_MAUVE
+#define COLOR_PROMPT  CM_BLUE
+#define COLOR_OPTION  ANSI_BOLD CM_TEAL
 
 #ifdef _WIN32
 #include <io.h>

@@ -4,8 +4,7 @@
 
 #pragma once
 
-#include <Types.h>
-#include <stdio.h>
+#include <StdInc.h>
 
 INT32   LinuxCreateDirectory(CSTRING8 Path);
 INT32   WindowsCreateDirectory(CSTRING8 Path);
@@ -14,7 +13,20 @@ BOOLEAN WindowsFileExists(CSTRING8 Path);
 BOOLEAN LinuxDirectoryExists(CSTRING8 Path);
 BOOLEAN WindowsDirectoryExists(CSTRING8 Path);
 
-STATIC INLINE INT32 CreateDirectory(CSTRING8 Path)
+typedef struct
+{
+    CHAR8 *Data;
+    USIZE  Length;
+    USIZE  Capacity;
+} CPM_STRING;
+
+BOOLEAN CPStringReserve(CPM_STRING *String, USIZE Length);
+BOOLEAN CPStringInsert(CPM_STRING *String, USIZE Position, CSTRING8 Text, USIZE Count);
+BOOLEAN CPStringAppend(CPM_STRING *String, CSTRING8 Text);
+VOID    CPStringFree(CPM_STRING *String);
+BOOLEAN CPReadLine(CPM_STRING *Line);
+
+STATIC INLINE INT32 CPCreateDirectory(CSTRING8 Path)
 {
 #ifdef _WIN32
     return WindowsCreateDirectory(Path);
@@ -23,7 +35,7 @@ STATIC INLINE INT32 CreateDirectory(CSTRING8 Path)
 #endif
 }
 
-STATIC INLINE INT32 CreateFile(CSTRING8 Path)
+STATIC INLINE INT32 CPCreateFile(CSTRING8 Path)
 {
     FILE *File = fopen(Path, "w");
 
@@ -40,7 +52,7 @@ STATIC INLINE INT32 CreateFile(CSTRING8 Path)
     return 0;
 }
 
-STATIC INLINE BOOLEAN FileExists(CSTRING8 Path)
+STATIC INLINE BOOLEAN CPFileExists(CSTRING8 Path)
 {
 #ifdef _WIN32
     return WindowsFileExists(Path);
@@ -49,7 +61,7 @@ STATIC INLINE BOOLEAN FileExists(CSTRING8 Path)
 #endif
 }
 
-STATIC INLINE BOOLEAN DirectoryExists(CSTRING8 Path)
+STATIC INLINE BOOLEAN CPDirectoryExists(CSTRING8 Path)
 {
 #ifdef _WIN32
     return WindowsDirectoryExists(Path);

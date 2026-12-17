@@ -10,8 +10,8 @@ include Makefiles/Configs.mk
 include Makefiles/Utils.mk
 include Makefiles/CPM.mk
 
-.PHONY: All Clean Format CPM CompileCPM LinkCPM
+.PHONY: All Clean Format CPM CompileCPM LinkCPM CPMAll CPMLinux CPMWindows
 
-All: $(CPM_TARGET)
+All: CPMAll
 
 -include $(CPM_DEPS)
