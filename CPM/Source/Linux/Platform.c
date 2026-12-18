@@ -101,3 +101,9 @@ VOID CPDiscardPendingInput(VOID)
         tcflush(STDIN_FILENO, TCIFLUSH);
     }
 }
+
+BOOLEAN CPComputerName(CPM_STRING *Name)
+{
+    CHAR8 Text[256] = {0};
+    return gethostname(Text, sizeof(Text) - 1) == 0 && CPStringAppend(Name, Text);
+}

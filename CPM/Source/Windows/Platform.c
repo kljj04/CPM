@@ -108,3 +108,15 @@ VOID CPDiscardPendingInput(VOID)
         FlushConsoleInputBuffer(Input);
     }
 }
+
+BOOLEAN CPComputerName(CPM_STRING *Name)
+{
+    WCHAR Wide[256];
+    CHAR8 Text[768];
+    DWORD Length = sizeof(Wide) / sizeof(Wide[0]);
+    if (!GetComputerNameExW(ComputerNamePhysicalDnsHostname, Wide, &Length))
+    {
+        return FALSE;
+    }
+    return WideCharToMultiByte(CP_UTF8, 0, Wide, -1, Text, sizeof(Text), NULLPTR, NULLPTR) > 0 && CPStringAppend(Name, Text);
+}

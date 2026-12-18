@@ -32,6 +32,7 @@ BOOLEAN  CPReadLine(CPM_STRING *Line);
 BOOLEAN  CPReadSecret(CPM_STRING *Line);
 CSTRING8 CPUserDirectory(VOID);
 BOOLEAN  CPSystemKorean(VOID);
+BOOLEAN  CPComputerName(CPM_STRING *Name);
 FILE    *CPOpenPrivate(CSTRING8 Path);
 BOOLEAN  CPReadLineWithInitial(CPM_STRING *Line, CSTRING8 Initial);
 VOID     CPDiscardPendingInput(VOID);

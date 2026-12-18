@@ -125,6 +125,26 @@ STATIC USIZE ReceiveResponse(CHAR8 *Buffer, USIZE Size, USIZE Count, PVOID Conte
     return Length;
 }
 
+STATIC struct curl_slist *DeviceHeaders(CURL *Client)
+{
+#ifdef _WIN32
+    struct curl_slist *Headers = curl_slist_append(NULLPTR, "X-CPM-OS: Windows");
+#else
+    struct curl_slist *Headers = curl_slist_append(NULLPTR, "X-CPM-OS: Linux");
+#endif
+    CPM_STRING Name = {0}, Header = {0};
+    CHAR8     *Escaped = Headers && CPComputerName(&Name) && Name.Length ? curl_easy_escape(Client, Name.Data, (INT32) Name.Length) : NULLPTR;
+    if (Escaped && CPStringAppend(&Header, "X-CPM-Computer: ") && CPStringAppend(&Header, Escaped))
+    {
+        struct curl_slist *Added = curl_slist_append(Headers, Header.Data);
+        Headers                  = Added ? Added : Headers;
+    }
+    curl_free(Escaped);
+    CPStringFree(&Header);
+    CPStringFree(&Name);
+    return Headers;
+}
+
 STATIC BOOLEAN SendAccount(BOOLEAN Register, CONST CPM_STRING *Body)
 {
     CSTRING8 Base   = CPMRegistryURL();
@@ -146,6 +166,8 @@ STATIC BOOLEAN SendAccount(BOOLEAN Register, CONST CPM_STRING *Body)
         curl_easy_setopt(Client, CURLOPT_NOPROXY, "127.0.0.1");
         curl_easy_setopt(Client, CURLOPT_CONNECTTIMEOUT, 10L);
         curl_easy_setopt(Client, CURLOPT_TIMEOUT, 30L);
+        struct curl_slist *Headers = Register ? NULLPTR : DeviceHeaders(Client);
+        curl_easy_setopt(Client, CURLOPT_HTTPHEADER, Headers);
         curl_easy_setopt(Client, CURLOPT_POSTFIELDS, Body->Data);
         curl_easy_setopt(Client, CURLOPT_POSTFIELDSIZE, (LONG) Body->Length);
         curl_easy_setopt(Client, CURLOPT_WRITEFUNCTION, ReceiveResponse);
@@ -169,6 +191,7 @@ STATIC BOOLEAN SendAccount(BOOLEAN Register, CONST CPM_STRING *Body)
         {
             Result = TRUE;
         }
+        curl_slist_free_all(Headers);
         ClearBytes(Response.Data, sizeof(Response.Data));
     }
     else
