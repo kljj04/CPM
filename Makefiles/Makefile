@@ -6,6 +6,7 @@
 
 MAKEFLAGS += --no-print-directory --silent
 
+include Makefiles/CPMCONF.mk
 include Makefiles/Configs.mk
 include Makefiles/Utils.mk
 include Makefiles/CPM.mk

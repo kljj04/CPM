@@ -6,7 +6,7 @@ BasedOnStyle: LLVM
 IndentWidth: 4
 TabWidth: 4
 UseTab: Never
-ColumnLimit: 0
+ColumnLimit: 12000
 PointerAlignment: Right
 DerivePointerAlignment: false
 AllowShortFunctionsOnASingleLine: Empty

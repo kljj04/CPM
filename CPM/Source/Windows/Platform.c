@@ -5,7 +5,11 @@
 #include <direct.h>
 #include <windows.h>
 #include <Windows/Platform.h>
+#include <fcntl.h>
+#include <sys/stat.h>
 #include <StdInc.h>
+#include <Texts.h>
+#include <Line.h>
 
 INT32 WindowsCreateDirectory(CSTRING8 Path)
 {
@@ -28,25 +32,79 @@ BOOLEAN WindowsDirectoryExists(CSTRING8 Path)
 {
     UINT32 Attributes = GetFileAttributesA(Path);
 
-    return Attributes != INVALID_FILE_ATTRIBUTES && !(Attributes & FILE_ATTRIBUTE_DIRECTORY);
+    return Attributes != INVALID_FILE_ATTRIBUTES && (Attributes & FILE_ATTRIBUTE_DIRECTORY);
 }
 
 VOID WindowsEnableANSI(VOID)
 {
     HANDLE Handle = GetStdHandle(STD_OUTPUT_HANDLE);
     DWORD  Mode;
-
-    if (!GetConsoleMode(Handle, &Mode))
+    if (GetConsoleMode(Handle, &Mode))
     {
-        fprintf(stderr, "GetConsoleMode failed: %lu\n", GetLastError());
-        return;
+        SetConsoleOutputCP(CP_UTF8);
+        SetConsoleMode(Handle, Mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
     }
+}
 
-    if (!SetConsoleMode(Handle, Mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING))
+BOOLEAN WindowsReplaceFile(CSTRING8 From, CSTRING8 To)
+{
+    return MoveFileExA(From, To, MOVEFILE_REPLACE_EXISTING) != 0;
+}
+
+CSTRING8 CPUserDirectory(VOID)
+{
+    return getenv("USERPROFILE");
+}
+
+FILE *CPOpenPrivate(CSTRING8 Path)
+{
+    INT32 Descriptor = _open(Path, _O_WRONLY | _O_CREAT | _O_EXCL | _O_BINARY, _S_IREAD | _S_IWRITE);
+    if (Descriptor < 0)
     {
-        fprintf(stderr, "SetConsoleMode failed: %lu\n", GetLastError());
-        return;
+        return NULLPTR;
     }
+    FILE *File = _fdopen(Descriptor, "wb");
+    if (!File)
+    {
+        _close(Descriptor);
+        remove(Path);
+    }
+    return File;
+}
 
-    printf("ANSI enabled.\n");
+BOOLEAN CPReadSecret(CPM_STRING *Line)
+{
+    HANDLE Input = GetStdHandle(STD_INPUT_HANDLE);
+    DWORD  Original;
+    if (fflush(stdout))
+    {
+        return FALSE;
+    }
+    if (!GetConsoleMode(Input, &Original))
+    {
+        return CPReadStream(Line);
+    }
+    if (!SetConsoleMode(Input, (Original | ENABLE_LINE_INPUT) & ~ENABLE_ECHO_INPUT))
+    {
+        return FALSE;
+    }
+    BOOLEAN Result   = CPReadStream(Line);
+    BOOLEAN Restored = SetConsoleMode(Input, Original);
+    putchar('\n');
+    return Result && Restored;
+}
+
+BOOLEAN CPSystemKorean(VOID)
+{
+    return PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_KOREAN;
+}
+
+VOID CPDiscardPendingInput(VOID)
+{
+    HANDLE Input = GetStdHandle(STD_INPUT_HANDLE);
+    DWORD  Mode;
+    if (GetConsoleMode(Input, &Mode))
+    {
+        FlushConsoleInputBuffer(Input);
+    }
 }

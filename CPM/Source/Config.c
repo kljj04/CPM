@@ -2,6 +2,7 @@
 // CPM Project
 // Copyright (C) 2026 CPM Developer kljj04
 
+#include <StdInc.h>
 #include <Config.h>
 
 STATIC BOOLEAN IsSpace(CHAR8 Character)
@@ -263,7 +264,7 @@ STATIC BOOLEAN ConfigField(CPM_STRING *Destination, CONST CPM_INI *Ini, CSTRING8
     return CPStringAppend(Destination, Value);
 }
 
-STATIC BOOLEAN ConfigPaths(CPM_PATH_LIST *Paths, CSTRING8 Text)
+BOOLEAN CPMPathsParse(CPM_PATH_LIST *Paths, CSTRING8 Text)
 {
     if (!Text || !*Text)
     {
@@ -304,7 +305,7 @@ STATIC BOOLEAN ConfigPaths(CPM_PATH_LIST *Paths, CSTRING8 Text)
     return TRUE;
 }
 
-STATIC VOID ConfigPathsFree(CPM_PATH_LIST *Paths)
+VOID CPMPathsFree(CPM_PATH_LIST *Paths)
 {
     for (USIZE Index = 0; Index < Paths->Count; Index++)
     {
@@ -316,6 +317,15 @@ STATIC VOID ConfigPathsFree(CPM_PATH_LIST *Paths)
 
 STATIC BOOLEAN ConfigBuildValid(CONST CPM_CONFIG *Config)
 {
+    if (StringEquals(Config->Type.Data, "Module"))
+    {
+        return TRUE;
+    }
+    if (!StringEquals(Config->Type.Data, "Project") && !StringEquals(Config->Type.Data, "Both"))
+    {
+        return FALSE;
+    }
+
     CSTRING8 System     = Config->BuildSystem.Data;
     CSTRING8 HeaderMode = Config->HeaderMode.Data;
 
@@ -337,12 +347,14 @@ VOID CPMConfigFree(CPM_CONFIG *Config)
     CPStringFree(&Config->Author);
     CPStringFree(&Config->Version);
     CPStringFree(&Config->Description);
+    CPStringFree(&Config->Type);
     CPStringFree(&Config->BuildSystem);
     CPStringFree(&Config->HeaderMode);
     CPStringFree(&Config->BuildPath);
     CPStringFree(&Config->BuildCommand);
-    ConfigPathsFree(&Config->Sources);
-    ConfigPathsFree(&Config->Includes);
+    CPMPathsFree(&Config->Sources);
+    CPMPathsFree(&Config->Includes);
+    CPMPathsFree(&Config->Files);
     Config->ParsedVersion = (CPM_VERSION) {0};
 }
 
@@ -354,7 +366,7 @@ BOOLEAN CPMConfigLoad(CPM_CONFIG *Config, CSTRING8 Path)
     }
     CPM_INI    Ini    = {0};
     CPM_CONFIG Parsed = {0};
-    BOOLEAN    Result = CPMIniLoad(&Ini, Path, NULLPTR) == CPM_INI_OK && ConfigField(&Parsed.Name, &Ini, "Package", "Name", TRUE) && ConfigField(&Parsed.Author, &Ini, "Package", "Author", TRUE) && ConfigField(&Parsed.Version, &Ini, "Package", "Version", TRUE) && ConfigField(&Parsed.Description, &Ini, "Package", "Description", FALSE) && ConfigField(&Parsed.BuildSystem, &Ini, "Build", "System", TRUE) && ConfigField(&Parsed.HeaderMode, &Ini, "Build", "HeaderMode", TRUE) && ConfigField(&Parsed.BuildPath, &Ini, "Build", "Path", FALSE) && ConfigField(&Parsed.BuildCommand, &Ini, "Build", "Command", FALSE) && ConfigPaths(&Parsed.Sources, CPMIniGet(&Ini, "Paths", "Sources")) && ConfigPaths(&Parsed.Includes, CPMIniGet(&Ini, "Paths", "Includes"));
+    BOOLEAN    Result = CPMIniLoad(&Ini, Path, NULLPTR) == CPM_INI_OK && ConfigField(&Parsed.Name, &Ini, "Package", "Name", TRUE) && ConfigField(&Parsed.Author, &Ini, "Package", "Author", TRUE) && ConfigField(&Parsed.Version, &Ini, "Package", "Version", TRUE) && ConfigField(&Parsed.Description, &Ini, "Package", "Description", FALSE) && ConfigField(&Parsed.Type, &Ini, "Package", "Type", FALSE) && (Parsed.Type.Data || CPStringAppend(&Parsed.Type, "Project")) && ConfigField(&Parsed.BuildSystem, &Ini, "Build", "System", FALSE) && ConfigField(&Parsed.HeaderMode, &Ini, "Build", "HeaderMode", FALSE) && ConfigField(&Parsed.BuildPath, &Ini, "Build", "Path", FALSE) && ConfigField(&Parsed.BuildCommand, &Ini, "Build", "Command", FALSE) && CPMPathsParse(&Parsed.Sources, CPMIniGet(&Ini, "Paths", "Sources")) && CPMPathsParse(&Parsed.Includes, CPMIniGet(&Ini, "Paths", "Includes")) && CPMPathsParse(&Parsed.Files, CPMIniGet(&Ini, "Paths", "Files"));
     CPMIniFree(&Ini);
     if (!Result || !CPMVersionParse(Parsed.Version.Data, &Parsed.ParsedVersion) || !ConfigBuildValid(&Parsed))
     {
@@ -406,5 +418,100 @@ BOOLEAN CPMVersionParse(CSTRING8 Text, CPM_VERSION *Version)
         return FALSE;
     }
     *Version = Parsed;
+    return TRUE;
+}
+
+BOOLEAN CPMRecordDependency(CSTRING8 Author, CSTRING8 Name, CSTRING8 Version)
+{
+    CSTRING8 Path      = "CPM.cfg";
+    CSTRING8 Temporary = "CPM.cfg.install.tmp";
+    CHAR8    Key[204];
+    INT32    KeyLength = snprintf(Key, sizeof(Key), "%s/%s", Author, Name);
+    if (KeyLength <= 0 || (USIZE) KeyLength >= sizeof(Key))
+    {
+        return FALSE;
+    }
+
+    FILE *Source = fopen(Path, "rb");
+    if (!Source)
+    {
+        return FALSE;
+    }
+    FILE *Output = fopen(Temporary, "wbx");
+    if (!Output)
+    {
+        fclose(Source);
+        return FALSE;
+    }
+
+    CPM_STRING Line           = {0};
+    BOOLEAN    Result         = TRUE;
+    BOOLEAN    InDependencies = FALSE;
+    BOOLEAN    Written        = FALSE;
+    BOOLEAN    Newline        = TRUE;
+    INT32      Byte;
+    while (Result && (Byte = fgetc(Source)) != EOF)
+    {
+        do
+        {
+            CHAR8 Character = (CHAR8) Byte;
+            Result          = CPStringInsert(&Line, Line.Length, &Character, 1);
+        } while (Result && Byte != '\n' && (Byte = fgetc(Source)) != EOF);
+        if (!Result)
+        {
+            break;
+        }
+
+        USIZE    Length = Line.Length;
+        CSTRING8 Text   = TrimStart(Line.Data, &Length);
+        TrimEnd(Text, &Length);
+        BOOLEAN Section   = Length > 1 && Text[0] == '[' && Text[Length - 1] == ']';
+        BOOLEAN WriteLine = TRUE;
+        if (Section)
+        {
+            Text++;
+            Length -= 2;
+            Text = TrimStart(Text, &Length);
+            TrimEnd(Text, &Length);
+            InDependencies = Length == sizeof("Dependencies") - 1 && memcmp(Text, "Dependencies", Length) == 0;
+        }
+        else if (InDependencies && Length && *Text != ';')
+        {
+            CSTRING8 Equal = memchr(Text, '=', Length);
+            if (Equal)
+            {
+                USIZE EntryLength = (USIZE) (Equal - Text);
+                TrimEnd(Text, &EntryLength);
+                WriteLine = EntryLength != (USIZE) KeyLength || memcmp(Text, Key, EntryLength) != 0;
+            }
+        }
+        if (WriteLine)
+        {
+            Result  = fwrite(Line.Data, 1, Line.Length, Output) == Line.Length;
+            Newline = Line.Data[Line.Length - 1] == '\n';
+        }
+        if (Result && Version && Section && InDependencies && !Written)
+        {
+            Result  = (Newline || fputc('\n', Output) != EOF) && fprintf(Output, "%s = %s\n", Key, Version) >= 0;
+            Written = TRUE;
+            Newline = TRUE;
+        }
+        Line.Length  = 0;
+        Line.Data[0] = '\0';
+    }
+
+    Result = Result && !ferror(Source);
+    if (Result && Version && !Written)
+    {
+        Result = (Newline || fputc('\n', Output) != EOF) && fprintf(Output, "\n[Dependencies]\n%s = %s\n", Key, Version) >= 0;
+    }
+    CPStringFree(&Line);
+    fclose(Source);
+    Result = fclose(Output) == 0 && Result;
+    if (!Result || !CPReplaceFile(Temporary, Path))
+    {
+        remove(Temporary);
+        return FALSE;
+    }
     return TRUE;
 }

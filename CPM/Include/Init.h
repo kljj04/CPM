@@ -24,6 +24,7 @@ typedef struct
     CPM_STRING     BuildPath;
     CPM_STRING     BuildCommand;
     CPM_STRING     GeneratePath;
+    CSTRING8       Type;
     CPM_BUILD_MODE Mode;
 } CPM_INIT_CONFIG;
 

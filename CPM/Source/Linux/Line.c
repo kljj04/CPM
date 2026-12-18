@@ -2,6 +2,7 @@
 // CPM Project
 // Copyright (C) 2026 CPM Developer kljj04
 
+#include <StdInc.h>
 #include <Line.h>
 #include <poll.h>
 #include <sys/ioctl.h>
@@ -22,9 +23,21 @@ STATIC INT32 ReadByte(BOOLEAN Timed)
     return read(STDIN_FILENO, &Byte, 1) == 1 ? Byte : -1;
 }
 
+STATIC USIZE ConsoleColumns(VOID)
+{
+    struct winsize Window = {0};
+    ioctl(STDOUT_FILENO, TIOCGWINSZ, &Window);
+    return Window.ws_col ? Window.ws_col : 80;
+}
+
 STATIC BOOLEAN EditLine(CPM_STRING *Line)
 {
-    USIZE Cursor  = 0;
+    USIZE Cursor = Line->Length;
+    if (Cursor && !CPEdit(Line, &Cursor, CP_END, "", 0, ConsoleColumns()))
+    {
+        return FALSE;
+    }
+
     INT32 Pending = -1;
     while (TRUE)
     {
@@ -96,9 +109,7 @@ STATIC BOOLEAN EditLine(CPM_STRING *Line)
         {
             Key     = CP_TEXT;
             Text[0] = (CHAR8) Byte;
-            Count   = Byte < 128 ? 1 : Byte < 224 ? 2
-                                   : Byte < 240   ? 3
-                                                  : 4;
+            Count   = Byte < 128 ? 1 : Byte < 224 ? 2 : Byte < 240 ? 3 : 4;
             for (USIZE Index = 1; Index < Count; Index++)
             {
                 INT32 Part = ReadByte(FALSE);
@@ -127,9 +138,7 @@ STATIC BOOLEAN EditLine(CPM_STRING *Line)
             continue;
         }
 
-        struct winsize Window = {0};
-        ioctl(STDOUT_FILENO, TIOCGWINSZ, &Window);
-        if (!CPEdit(Line, &Cursor, Key, Text, Count, Window.ws_col ? Window.ws_col : 80))
+        if (!CPEdit(Line, &Cursor, Key, Text, Count, ConsoleColumns()))
         {
             return FALSE;
         }

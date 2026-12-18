@@ -1,0 +1,1419 @@
+// CPM/Source/Package.c
+// CPM Project
+
+#ifdef _WIN32
+#include <windows.h>
+#include <direct.h>
+#endif
+#include <dirent.h>
+#include <sys/stat.h>
+#include <StdInc.h>
+#include <Texts.h>
+#include <Package.h>
+#include <Auth.h>
+#include <Config.h>
+#include <Build.h>
+#include <List.h>
+#include <archive.h>
+#include <archive_entry.h>
+#include <curl/curl.h>
+#include <Hash.h>
+#include <Progress.h>
+
+#define CPM_ARCHIVE_LIMIT  (512ULL * 1024 * 1024)
+#define CPM_DOWNLOAD_LIMIT 100000000ULL
+
+typedef struct
+{
+    CHAR8 Author[101];
+    CHAR8 Name[101];
+    CHAR8 Version[101];
+} CPM_PACKAGE_ID;
+
+typedef struct
+{
+    FILE   *File;
+    USIZE   Length;
+    CHAR8   Expected[65];
+    BOOLEAN HasExpected;
+    BOOLEAN InvalidHash;
+} CPM_DOWNLOAD;
+
+STATIC BOOLEAN ValidName(CSTRING8 Text, USIZE Length)
+{
+    if (!Length || Length > 100 || Text[0] == '.')
+    {
+        return FALSE;
+    }
+    for (USIZE Index = 0; Index < Length; Index++)
+    {
+        CHAR8 Byte = Text[Index];
+        if (!((Byte >= 'a' && Byte <= 'z') || (Byte >= 'A' && Byte <= 'Z') || (Byte >= '0' && Byte <= '9') || strchr("_-.+", Byte)))
+        {
+            return FALSE;
+        }
+    }
+    return TRUE;
+}
+
+STATIC BOOLEAN ReadIdentity(CSTRING8 Text, CPM_PACKAGE_ID *Id)
+{
+    CSTRING8 Name    = strchr(Text, '/');
+    CSTRING8 Version = Name ? strchr(Name + 1, '/') : NULLPTR;
+    if (!Version || !ValidName(Text, (USIZE) (Name - Text)) || !ValidName(Name + 1, (USIZE) (Version - Name - 1)) || !ValidName(Version + 1, strlen(Version + 1)))
+    {
+        return FALSE;
+    }
+
+    memcpy(Id->Author, Text, (USIZE) (Name - Text));
+    memcpy(Id->Name, Name + 1, (USIZE) (Version - Name - 1));
+    strcpy(Id->Version, Version + 1);
+    CPM_VERSION Parsed;
+    return CPMVersionParse(Id->Version, &Parsed);
+}
+
+STATIC USIZE ReceivePackage(CHAR8 *Buffer, USIZE Size, USIZE Count, PVOID Context)
+{
+    CPM_DOWNLOAD *Download = Context;
+    if (!Size || Count > (CPM_DOWNLOAD_LIMIT - Download->Length) / Size)
+    {
+        return 0;
+    }
+    USIZE Written = fwrite(Buffer, 1, Size * Count, Download->File);
+    Download->Length += Written;
+    return Written;
+}
+
+STATIC USIZE ReadPackageHeader(CHAR8 *Data, USIZE Size, USIZE Count, PVOID Context)
+{
+    CPM_DOWNLOAD *Download = Context;
+    USIZE         Length   = Size * Count;
+    CSTRING8      Key      = "X-CPM-SHA256:";
+    if (Length >= 13)
+    {
+        BOOLEAN Match = TRUE;
+        for (USIZE Index = 0; Index < 13; Index++)
+        {
+            if (tolower((UINT8) Data[Index]) != tolower((UINT8) Key[Index]))
+            {
+                Match = FALSE;
+                break;
+            }
+        }
+        if (Match)
+        {
+            if (Download->HasExpected)
+            {
+                Download->InvalidHash = TRUE;
+            }
+            Download->HasExpected = TRUE;
+            USIZE Start           = 13;
+            while (Start < Length && (Data[Start] == ' ' || Data[Start] == '\t'))
+            {
+                Start++;
+            }
+            if (Start + 64 > Length)
+            {
+                Download->InvalidHash = TRUE;
+            }
+            else
+            {
+                for (USIZE Index = 0; Index < 64; Index++)
+                {
+                    CHAR8 Byte = Data[Start + Index];
+                    if (!((Byte >= '0' && Byte <= '9') || (Byte >= 'a' && Byte <= 'f')))
+                    {
+                        Download->InvalidHash = TRUE;
+                    }
+                    Download->Expected[Index] = Byte;
+                }
+                Download->Expected[64] = '\0';
+                for (USIZE Index = Start + 64; Index < Length; Index++)
+                {
+                    if (Data[Index] != '\r' && Data[Index] != '\n')
+                    {
+                        Download->InvalidHash = TRUE;
+                    }
+                }
+            }
+        }
+    }
+    return Length;
+}
+
+STATIC FILE *DownloadRoute(CONST CPM_PACKAGE_ID *Id, BOOLEAN Versions)
+{
+    CSTRING8 Base = CPMRegistryURL();
+
+    CPM_STRING URL = {0};
+    CHAR8      Route[340];
+    if (Versions)
+    {
+        snprintf(Route, sizeof(Route), "/packages/%s/%s", Id->Author, Id->Name);
+    }
+    else
+    {
+        snprintf(Route, sizeof(Route), "/packages/%s/%s/%s", Id->Author, Id->Name, Id->Version);
+    }
+    USIZE Length = strlen(Base);
+    while (Length && Base[Length - 1] == '/')
+    {
+        Length--;
+    }
+    if (!CPStringInsert(&URL, 0, Base, Length) || !CPStringAppend(&URL, Route))
+    {
+        CPStringFree(&URL);
+        return NULLPTR;
+    }
+
+    CPM_DOWNLOAD Download = {.File = tmpfile()};
+    CURL        *Curl     = curl_easy_init();
+    if (!Curl || !Download.File)
+    {
+        if (Curl)
+        {
+            curl_easy_cleanup(Curl);
+        }
+        if (Download.File)
+        {
+            fclose(Download.File);
+        }
+        CPStringFree(&URL);
+        return NULLPTR;
+    }
+
+    curl_easy_setopt(Curl, CURLOPT_URL, URL.Data);
+    curl_easy_setopt(Curl, CURLOPT_PROTOCOLS_STR, "http,https");
+    curl_easy_setopt(Curl, CURLOPT_CONNECTTIMEOUT, 10L);
+    curl_easy_setopt(Curl, CURLOPT_TIMEOUT, 120L);
+    curl_easy_setopt(Curl, CURLOPT_WRITEFUNCTION, ReceivePackage);
+    curl_easy_setopt(Curl, CURLOPT_WRITEDATA, &Download);
+    if (!Versions)
+    {
+        curl_easy_setopt(Curl, CURLOPT_HEADERFUNCTION, ReadPackageHeader);
+        curl_easy_setopt(Curl, CURLOPT_HEADERDATA, &Download);
+    }
+    CURLcode Status     = curl_easy_perform(Curl);
+    LONG     HttpStatus = 0;
+    curl_easy_getinfo(Curl, CURLINFO_RESPONSE_CODE, &HttpStatus);
+    curl_easy_cleanup(Curl);
+    CPStringFree(&URL);
+    if (Status != CURLE_OK || HttpStatus != 200 || fflush(Download.File) != 0)
+    {
+        fprintf(stderr, GetText(TEXT_DOWNLOAD_FAILED_FOR_HTTP), Id->Author, Id->Name, Id->Version, HttpStatus, curl_easy_strerror(Status));
+        fclose(Download.File);
+        return NULLPTR;
+    }
+    if (!Versions)
+    {
+        CPM_PROGRESS Progress;
+        CPProgressStart(&Progress, GetText(TEXT_VERIFYING_PACKAGE_INTEGRITY));
+        CPM_SHA256 Hash;
+        CPMHashInit(&Hash);
+        UINT8   Buffer[8192];
+        USIZE   Count, Verified = 0;
+        BOOLEAN Readable = fseek(Download.File, 0, SEEK_SET) == 0;
+        while (Readable && (Count = fread(Buffer, 1, sizeof(Buffer), Download.File)))
+        {
+            CPMHashUpdate(&Hash, Buffer, Count);
+            Verified += Count;
+            CPProgressUpdate(&Progress, Verified, Download.Length);
+        }
+        Readable = Readable && !ferror(Download.File) && Verified == Download.Length;
+        UINT8 Digest[32];
+        CHAR8 Actual[65];
+        CPMHashFinish(&Hash, Digest);
+        CPMHashHex(Digest, Actual);
+        BOOLEAN VerifiedHash = Readable && Download.HasExpected && !Download.InvalidHash && strcmp(Download.Expected, Actual) == 0;
+        CPProgressFinish(&Progress, VerifiedHash);
+        if (!VerifiedHash)
+        {
+            fprintf(stderr, GetText(TEXT_PACKAGE_HASH_MISMATCH), Id->Author, Id->Name, Id->Version);
+            fclose(Download.File);
+            return NULLPTR;
+        }
+    }
+    rewind(Download.File);
+    return Download.File;
+}
+
+STATIC BOOLEAN ReservedName(CSTRING8 Start, USIZE Length)
+{
+    CHAR8 Base[5] = {0};
+    USIZE Index   = 0;
+    while (Index < Length && Index < sizeof(Base) - 1 && Start[Index] != '.')
+    {
+        CHAR8 Byte    = Start[Index];
+        Base[Index++] = Byte >= 'a' && Byte <= 'z' ? Byte - 'a' + 'A' : Byte;
+    }
+    if (Index < Length && Start[Index] != '.')
+    {
+        return FALSE;
+    }
+    return strcmp(Base, "CON") == 0 || strcmp(Base, "PRN") == 0 || strcmp(Base, "AUX") == 0 || strcmp(Base, "NUL") == 0 || (Index == 4 && (memcmp(Base, "COM", 3) == 0 || memcmp(Base, "LPT", 3) == 0) && Base[3] >= '0' && Base[3] <= '9');
+}
+
+STATIC BOOLEAN SafeArchivePath(CSTRING8 Path)
+{
+    if (!Path || !*Path || *Path == '/')
+    {
+        return FALSE;
+    }
+
+    while (*Path)
+    {
+        USIZE Length = strcspn(Path, "/");
+        if (!Length || (Length == 2 && memcmp(Path, "..", 2) == 0))
+        {
+            return FALSE;
+        }
+        if (!(Length == 1 && *Path == '.') && (Path[Length - 1] == ' ' || Path[Length - 1] == '.' || ReservedName(Path, Length)))
+        {
+            return FALSE;
+        }
+        for (USIZE Index = 0; Index < Length; Index++)
+        {
+            if ((UINT8) Path[Index] < 32 || strchr("\\:<>\"|?*", Path[Index]))
+            {
+                return FALSE;
+            }
+        }
+        Path += Length;
+        if (*Path)
+        {
+            Path++;
+        }
+    }
+    return TRUE;
+}
+
+STATIC CSTRING8 StripDot(CSTRING8 Path)
+{
+    while (Path[0] == '.' && Path[1] == '/')
+    {
+        Path += 2;
+    }
+    return Path;
+}
+
+STATIC BOOLEAN IsSelected(CSTRING8 Path, CONST CPM_PATH_LIST *List, BOOLEAN Directory)
+{
+    for (USIZE Index = 0; Index < List->Count; Index++)
+    {
+        CSTRING8 Item   = StripDot(List->Items[Index].Data);
+        USIZE    Length = strlen(Item);
+        while (Length && Item[Length - 1] == '/')
+        {
+            Length--;
+        }
+        USIZE PathLength = strlen(Path);
+        while (PathLength && Path[PathLength - 1] == '/')
+        {
+            PathLength--;
+        }
+        if (!Length || (Length == 1 && *Item == '.') || (PathLength >= Length && memcmp(Path, Item, Length) == 0 && (PathLength == Length || Path[Length] == '/')) || (Directory && PathLength < Length && memcmp(Path, Item, PathLength) == 0 && Item[PathLength] == '/'))
+        {
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+
+STATIC BOOLEAN JoinPath(CPM_STRING *Path, CSTRING8 Root, CSTRING8 Name)
+{
+    return CPStringAppend(Path, Root) && CPStringAppend(Path, "/") && CPStringAppend(Path, Name);
+}
+
+STATIC BOOLEAN ExtractPackage(FILE *File, CSTRING8 Root, CONST CPM_CONFIG *Filter)
+{
+    rewind(File);
+    struct archive *Reader = archive_read_new();
+    struct archive *Writer = archive_write_disk_new();
+    BOOLEAN         Result = Reader && Writer;
+    if (Result)
+    {
+        Result = archive_read_support_filter_gzip(Reader) == ARCHIVE_OK && archive_read_support_format_tar(Reader) == ARCHIVE_OK && archive_read_open_FILE(Reader, File) == ARCHIVE_OK && archive_write_disk_set_options(Writer, ARCHIVE_EXTRACT_SECURE_SYMLINKS | ARCHIVE_EXTRACT_SECURE_NODOTDOT | ARCHIVE_EXTRACT_SECURE_NOABSOLUTEPATHS | ARCHIVE_EXTRACT_NO_OVERWRITE) == ARCHIVE_OK;
+    }
+    UINT64                Total = 0;
+    USIZE                 Count = 0;
+    struct archive_entry *Entry;
+    INT32                 Status = ARCHIVE_FATAL;
+    while (Result && (Status = archive_read_next_header(Reader, &Entry)) == ARCHIVE_OK)
+    {
+        CSTRING8 Name = archive_entry_pathname(Entry);
+        INT32    Type = archive_entry_filetype(Entry);
+        INT64    Size = archive_entry_size(Entry);
+        if (++Count > 100000 || !SafeArchivePath(Name) || archive_entry_hardlink(Entry) || archive_entry_symlink(Entry) || (Type != AE_IFREG && Type != AE_IFDIR) || Size < 0 || (UINT64) Size > CPM_ARCHIVE_LIMIT - Total)
+        {
+            Result = FALSE;
+            break;
+        }
+        Total += (UINT64) Size;
+        Name = StripDot(Name);
+        if (!*Name || strcmp(Name, ".") == 0)
+        {
+            Result = Type == AE_IFDIR;
+            continue;
+        }
+
+        if (Filter && strcmp(Name, "CPM.cfg") != 0 && !IsSelected(Name, &Filter->Includes, Type == AE_IFDIR) && !IsSelected(Name, &Filter->Sources, Type == AE_IFDIR) && !IsSelected(Name, &Filter->Files, Type == AE_IFDIR))
+        {
+            continue;
+        }
+
+        CPM_STRING Target = {0};
+        Result            = JoinPath(&Target, Root, Name);
+        if (Result)
+        {
+            archive_entry_set_pathname(Entry, Target.Data);
+            archive_entry_set_perm(Entry, Type == AE_IFDIR ? 0755 : (archive_entry_perm(Entry) & 0111) ? 0755 : 0644);
+            Result = archive_write_header(Writer, Entry) == ARCHIVE_OK;
+        }
+        while (Result)
+        {
+            CONST VOID *Data;
+            USIZE       Length;
+            la_int64_t  Offset;
+            INT32       DataStatus = archive_read_data_block(Reader, &Data, &Length, &Offset);
+            if (DataStatus == ARCHIVE_EOF)
+            {
+                break;
+            }
+            Result = DataStatus == ARCHIVE_OK && archive_write_data_block(Writer, Data, Length, Offset) == ARCHIVE_OK;
+        }
+        Result = Result && archive_write_finish_entry(Writer) == ARCHIVE_OK;
+        CPStringFree(&Target);
+    }
+    Result = Result && Status == ARCHIVE_EOF;
+    if (Writer && archive_write_free(Writer) != ARCHIVE_OK)
+    {
+        Result = FALSE;
+    }
+    if (Reader)
+    {
+        archive_read_free(Reader);
+    }
+    return Result;
+}
+
+STATIC BOOLEAN RemoveTree(CSTRING8 Path)
+{
+#ifdef _WIN32
+    DWORD Attributes = GetFileAttributesA(Path);
+    if (Attributes == INVALID_FILE_ATTRIBUTES)
+    {
+        return FALSE;
+    }
+    if (!(Attributes & FILE_ATTRIBUTE_DIRECTORY))
+    {
+        return remove(Path) == 0;
+    }
+    if (Attributes & FILE_ATTRIBUTE_REPARSE_POINT)
+    {
+        return _rmdir(Path) == 0;
+    }
+#else
+    struct stat Info;
+    if (lstat(Path, &Info) != 0)
+    {
+        return FALSE;
+    }
+    if (!S_ISDIR(Info.st_mode))
+    {
+        return unlink(Path) == 0;
+    }
+#endif
+
+    DIR *Directory = opendir(Path);
+    if (!Directory)
+    {
+        return FALSE;
+    }
+    BOOLEAN        Result = TRUE;
+    struct dirent *Entry;
+    while ((Entry = readdir(Directory)))
+    {
+        if (strcmp(Entry->d_name, ".") == 0 || strcmp(Entry->d_name, "..") == 0)
+        {
+            continue;
+        }
+        CPM_STRING Child = {0};
+        if (!JoinPath(&Child, Path, Entry->d_name) || !RemoveTree(Child.Data))
+        {
+            Result = FALSE;
+        }
+        CPStringFree(&Child);
+    }
+    closedir(Directory);
+#ifdef _WIN32
+    return _rmdir(Path) == 0 && Result;
+#else
+    return rmdir(Path) == 0 && Result;
+#endif
+}
+
+STATIC BOOLEAN CreateStage(CSTRING8 Path)
+{
+#ifdef _WIN32
+    return _mkdir(Path) == 0;
+#else
+    return mkdir(Path, 0700) == 0;
+#endif
+}
+
+STATIC BOOLEAN ReadManifest(FILE *File, CPM_INI *Ini)
+{
+    rewind(File);
+    struct archive *Reader = archive_read_new();
+    if (!Reader)
+    {
+        return FALSE;
+    }
+
+    BOOLEAN               Result = FALSE;
+    struct archive_entry *Entry;
+    if (archive_read_support_filter_gzip(Reader) == ARCHIVE_OK && archive_read_support_format_tar(Reader) == ARCHIVE_OK && archive_read_open_FILE(Reader, File) == ARCHIVE_OK)
+    {
+        while (archive_read_next_header(Reader, &Entry) == ARCHIVE_OK)
+        {
+            CSTRING8 Name = archive_entry_pathname(Entry);
+            if (!Name || strcmp(StripDot(Name), "CPM.cfg") != 0)
+            {
+                continue;
+            }
+            INT64 Size = archive_entry_size(Entry);
+            if (Size <= 0 || Size > 1024 * 1024 || archive_entry_filetype(Entry) != AE_IFREG || archive_entry_hardlink(Entry))
+            {
+                break;
+            }
+            CPM_STRING Data = {0};
+            if (CPStringReserve(&Data, (USIZE) Size))
+            {
+                USIZE Offset = 0;
+                while (Offset < (USIZE) Size)
+                {
+                    la_ssize_t Read = archive_read_data(Reader, Data.Data + Offset, (USIZE) Size - Offset);
+                    if (Read <= 0)
+                    {
+                        break;
+                    }
+                    Offset += (USIZE) Read;
+                }
+                Result = Offset == (USIZE) Size && !memchr(Data.Data, '\0', Offset) && CPMIniParse(Ini, Data.Data, Offset, NULLPTR) == CPM_INI_OK;
+            }
+            CPStringFree(&Data);
+            break;
+        }
+    }
+    archive_read_free(Reader);
+    return Result;
+}
+
+STATIC BOOLEAN LoadInstallFilter(FILE *File, CONST CPM_PACKAGE_ID *Id, CPM_CONFIG *Filter)
+{
+    CPM_INI  Ini     = {0};
+    BOOLEAN  Result  = ReadManifest(File, &Ini);
+    CSTRING8 Type    = CPMIniGet(&Ini, "Package", "Type");
+    CSTRING8 Author  = CPMIniGet(&Ini, "Package", "Author");
+    CSTRING8 Name    = CPMIniGet(&Ini, "Package", "Name");
+    CSTRING8 Version = CPMIniGet(&Ini, "Package", "Version");
+    Result           = Result && Type && (strcmp(Type, "Module") == 0 || strcmp(Type, "Both") == 0) && Author && Name && Version && strcmp(Author, Id->Author) == 0 && strcmp(Name, Id->Name) == 0 && strcmp(Version, Id->Version) == 0;
+    if (Result)
+    {
+        Result = CPMPathsParse(&Filter->Includes, CPMIniGet(&Ini, "Paths", "Includes")) && CPMPathsParse(&Filter->Sources, CPMIniGet(&Ini, "Paths", "Sources")) && CPMPathsParse(&Filter->Files, CPMIniGet(&Ini, "Paths", "Files"));
+    }
+    if (Result)
+    {
+        CONST CPM_PATH_LIST *Lists[] = {&Filter->Includes, &Filter->Sources, &Filter->Files};
+        for (USIZE List = 0; List < sizeof(Lists) / sizeof(*Lists); List++)
+        {
+            for (USIZE Index = 0; Index < Lists[List]->Count; Index++)
+            {
+                Result = Result && SafeArchivePath(Lists[List]->Items[Index].Data);
+            }
+        }
+    }
+    CPMIniFree(&Ini);
+    if (!Result)
+    {
+        fputs(GetText(TEXT_CANNOT_INSTALL_PACKAGE_EXPECTED_A_MATCHING_MODULE_OR), stderr);
+    }
+    return Result;
+}
+
+#define CPM_MAX_PACKAGES 64
+#define CPM_MAX_VERSIONS 128
+
+typedef struct
+{
+    CPM_PACKAGE_ID Id;
+    CHAR8          Exact[101];
+    CHAR8          Minimum[101];
+    CHAR8          Preferred[101];
+    CHAR8          Destination[384];
+    CHAR8          Stage[384];
+    CHAR8          Backup[384];
+    CHAR8          Previous[384];
+    FILE          *File;
+    BOOLEAN        Active;
+    BOOLEAN        ConflictingExact;
+    BOOLEAN        Override;
+    BOOLEAN        Skip;
+    BOOLEAN        Staged;
+    BOOLEAN        BackedUp;
+    BOOLEAN        Installed;
+    UINT64         Dependencies;
+} CPM_PACKAGE_NODE;
+
+typedef struct
+{
+    CPM_PACKAGE_NODE Nodes[CPM_MAX_PACKAGES];
+    USIZE            Count;
+    INTN             LastConflict;
+} CPM_PACKAGE_PLAN;
+
+STATIC INT32 CompareVersions(CSTRING8 Left, CSTRING8 Right)
+{
+    CPM_VERSION A, B;
+    CPMVersionParse(Left, &A);
+    CPMVersionParse(Right, &B);
+    if (A.Major != B.Major)
+    {
+        return A.Major > B.Major ? 1 : -1;
+    }
+    if (A.Minor != B.Minor)
+    {
+        return A.Minor > B.Minor ? 1 : -1;
+    }
+    return (A.Patch > B.Patch) - (A.Patch < B.Patch);
+}
+
+STATIC BOOLEAN SafeIdentity(CONST CPM_PACKAGE_ID *Id)
+{
+    USIZE NameLength   = strlen(Id->Name);
+    USIZE AuthorLength = strlen(Id->Author);
+    return NameLength && AuthorLength && !ReservedName(Id->Name, NameLength) && !ReservedName(Id->Author, AuthorLength) && Id->Name[NameLength - 1] != '.' && Id->Author[AuthorLength - 1] != '.';
+}
+
+STATIC CPM_PACKAGE_NODE *GetNode(CPM_PACKAGE_PLAN *Plan, CONST CPM_PACKAGE_ID *Id)
+{
+    for (USIZE Index = 0; Index < Plan->Count; Index++)
+    {
+        CPM_PACKAGE_NODE *Node = &Plan->Nodes[Index];
+        if (strcmp(Node->Id.Author, Id->Author) == 0 && strcmp(Node->Id.Name, Id->Name) == 0)
+        {
+            Node->Active = TRUE;
+            return Node;
+        }
+    }
+    if (Plan->Count == CPM_MAX_PACKAGES)
+    {
+        fputs(GetText(TEXT_DEPENDENCY_GRAPH_IS_TOO_LARGE), stderr);
+        return NULLPTR;
+    }
+
+    CPM_PACKAGE_NODE *Node = &Plan->Nodes[Plan->Count++];
+    Node->Id               = *Id;
+    Node->Active           = TRUE;
+    return Node;
+}
+
+STATIC BOOLEAN RequirePackage(CPM_PACKAGE_PLAN *Plan, CONST CPM_PACKAGE_ID *Id, BOOLEAN Minimum)
+{
+    CPM_PACKAGE_NODE *Node = GetNode(Plan, Id);
+    if (!Node)
+    {
+        return FALSE;
+    }
+    if (Minimum)
+    {
+        if (!Node->Minimum[0] || CompareVersions(Id->Version, Node->Minimum) > 0)
+        {
+            strcpy(Node->Minimum, Id->Version);
+        }
+    }
+    else if (Node->Exact[0])
+    {
+        Node->ConflictingExact |= strcmp(Node->Exact, Id->Version) != 0;
+    }
+    else
+    {
+        strcpy(Node->Exact, Id->Version);
+    }
+    return TRUE;
+}
+
+STATIC BOOLEAN ReadDependencies(CPM_PACKAGE_PLAN *Plan, CONST CPM_INI *Ini, CONST CPM_PACKAGE_ID *Replace, CPM_PACKAGE_NODE *Owner)
+{
+    for (USIZE Index = 0; Index < Ini->Count; Index++)
+    {
+        CONST CPM_INI_ENTRY *Entry = &Ini->Entries[Index];
+        if (strcmp(Entry->Section.Data, "Dependencies") != 0)
+        {
+            continue;
+        }
+
+        CSTRING8 Requirement = Entry->Value.Data;
+        BOOLEAN  Minimum     = strncmp(Requirement, ">=", 2) == 0;
+        if (Minimum)
+        {
+            Requirement += 2;
+        }
+        else if (*Requirement == '=')
+        {
+            Requirement++;
+        }
+        Requirement += strspn(Requirement, " \t");
+
+        CHAR8          Identity[340];
+        INT32          Length = snprintf(Identity, sizeof(Identity), "%s/%s", Entry->Key.Data, Requirement);
+        CPM_PACKAGE_ID Id     = {0};
+        if (Length < 0 || (USIZE) Length >= sizeof(Identity) || !ReadIdentity(Identity, &Id) || !SafeIdentity(&Id))
+        {
+            fprintf(stderr, GetText(TEXT_INVALID_DEPENDENCY), Entry->Key.Data, Entry->Value.Data);
+            return FALSE;
+        }
+        if (Replace && strcmp(Replace->Author, Id.Author) == 0 && strcmp(Replace->Name, Id.Name) == 0)
+        {
+            continue;
+        }
+        if (!RequirePackage(Plan, &Id, Minimum))
+        {
+            return FALSE;
+        }
+        if (Owner)
+        {
+            CPM_PACKAGE_NODE *Dependency = GetNode(Plan, &Id);
+            Owner->Dependencies |= UINT64_CONST(1) << (Dependency - Plan->Nodes);
+        }
+    }
+    return TRUE;
+}
+
+STATIC BOOLEAN HasConflict(CONST CPM_PACKAGE_NODE *Node)
+{
+    return Node->ConflictingExact || (Node->Exact[0] && Node->Minimum[0] && CompareVersions(Node->Exact, Node->Minimum) < 0);
+}
+
+STATIC BOOLEAN MatchesVersion(CONST CPM_PACKAGE_NODE *Node, CSTRING8 Version)
+{
+    return (!Node->Exact[0] || strcmp(Version, Node->Exact) == 0) && (!Node->Minimum[0] || CompareVersions(Version, Node->Minimum) >= 0);
+}
+
+STATIC BOOLEAN ChooseVersion(CPM_PACKAGE_PLAN *Plan, CPM_PACKAGE_NODE *Node, BOOLEAN Conflict)
+{
+    if (!Conflict && Node->Exact[0])
+    {
+        strcpy(Node->Preferred, Node->Exact);
+        return TRUE;
+    }
+
+    if (Conflict)
+    {
+        fprintf(stderr, GetText(TEXT_VERSION_CONFLICT), Node->Id.Author, Node->Id.Name);
+        if (Node->Exact[0])
+        {
+            fprintf(stderr, GetText(TEXT_EXACT_REQUIREMENT), Node->Exact, Node->ConflictingExact ? GetText(TEXT_AND_ANOTHER_EXACT_VERSION) : "");
+        }
+        if (Node->Minimum[0])
+        {
+            fprintf(stderr, GetText(TEXT_MINIMUM_REQUIREMENT), Node->Minimum);
+        }
+    }
+
+    CHAR8 Versions[CPM_MAX_VERSIONS][101];
+    USIZE Count = 0;
+    FILE *List  = DownloadRoute(&Node->Id, TRUE);
+    if (List)
+    {
+        CHAR8 Line[128];
+        while (fgets(Line, sizeof(Line), List))
+        {
+            Line[strcspn(Line, "\r\n")] = '\0';
+            CPM_VERSION Parsed;
+            if (strlen(Line) >= sizeof(Versions[0]) || !CPMVersionParse(Line, &Parsed))
+            {
+                continue;
+            }
+            if (!Conflict)
+            {
+                if (MatchesVersion(Node, Line) && (!Count || CompareVersions(Line, Versions[0]) > 0))
+                {
+                    strcpy(Versions[0], Line);
+                    Count = 1;
+                }
+            }
+            else if (Count < CPM_MAX_VERSIONS)
+            {
+                strcpy(Versions[Count++], Line);
+            }
+        }
+        fclose(List);
+    }
+
+    if (!Conflict && Count)
+    {
+        strcpy(Node->Preferred, Versions[0]);
+        return TRUE;
+    }
+    if (!Conflict)
+    {
+        if (!List)
+        {
+            return FALSE;
+        }
+        fprintf(stderr, GetText(TEXT_VERSION_CONFLICT_NO_RELEASE_SATISFIES), Node->Id.Author, Node->Id.Name, Node->Minimum);
+        return ChooseVersion(Plan, Node, TRUE);
+    }
+
+    for (USIZE Index = 0; Index < Count; Index++)
+    {
+        printf("%zu. %s %s\n", Index + 1, Node->Id.Name, Versions[Index]);
+    }
+    printf(GetText(TEXT_DO_NOT_INSTALL_CANCEL_INSTALLATION_SELECT_VERSION), Count + 1, Node->Id.Name);
+    CPM_STRING Input  = {0};
+    BOOLEAN    Read   = CPReadLine(&Input);
+    CHAR8     *End    = NULLPTR;
+    ULONG      Choice = Read ? strtoul(Input.Data, &End, 10) : 0;
+    BOOLEAN    Result = Choice && Choice <= Count + 1 && End && !*End;
+    CPStringFree(&Input);
+    if (!Result)
+    {
+        return FALSE;
+    }
+
+    Node->Override = TRUE;
+    Node->Skip     = Choice == Count + 1;
+    if (!Node->Skip)
+    {
+        strcpy(Node->Preferred, Versions[Choice - 1]);
+    }
+    Plan->LastConflict = Node - Plan->Nodes;
+    fprintf(stderr, GetText(TEXT_MAY_LEAVE_DEPENDENCY_REQUIREMENTS_UNSATISFIED), Node->Skip ? GetText(TEXT_SKIPPING_THIS_PACKAGE) : Node->Preferred);
+    return TRUE;
+}
+
+STATIC VOID ResetPlan(CPM_PACKAGE_PLAN *Plan)
+{
+    for (USIZE Index = 0; Index < Plan->Count; Index++)
+    {
+        CPM_PACKAGE_NODE *Node = &Plan->Nodes[Index];
+        if (Node->File)
+        {
+            fclose(Node->File);
+            Node->File = NULLPTR;
+        }
+        Node->Active           = FALSE;
+        Node->ConflictingExact = FALSE;
+        Node->Exact[0]         = '\0';
+        Node->Minimum[0]       = '\0';
+        Node->Dependencies     = 0;
+    }
+}
+
+STATIC BOOLEAN IsLocalDirectory(CSTRING8 Path);
+
+STATIC BOOLEAN ReadInstalledDependencies(CPM_PACKAGE_PLAN *Plan, CONST CPM_PACKAGE_ID *Requested, CSTRING8 Path, USIZE Depth)
+{
+    DIR *Directory = opendir(Path);
+    if (!Directory)
+    {
+        return FALSE;
+    }
+
+    BOOLEAN        Result = TRUE;
+    struct dirent *Entry;
+    while (Result && (Entry = readdir(Directory)))
+    {
+        if (!ValidName(Entry->d_name, strlen(Entry->d_name)))
+        {
+            continue;
+        }
+        if (Requested && Depth == 1 && strcmp(Entry->d_name, Requested->Name) == 0 && strcmp(Path + strlen("CPM_PACKAGES/"), Requested->Author) == 0)
+        {
+            continue;
+        }
+        CPM_VERSION Version;
+        if (Depth == 2 && !CPMVersionParse(Entry->d_name, &Version))
+        {
+            continue;
+        }
+        CPM_STRING Child = {0};
+        Result           = JoinPath(&Child, Path, Entry->d_name);
+        if (Result && IsLocalDirectory(Child.Data))
+        {
+            if (Depth < 2)
+            {
+                Result = ReadInstalledDependencies(Plan, Requested, Child.Data, Depth + 1);
+            }
+            else
+            {
+                CPM_INI Installed = {0};
+                Result            = CPStringAppend(&Child, "/CPM.cfg") && CPMIniLoad(&Installed, Child.Data, NULLPTR) == CPM_INI_OK && ReadDependencies(Plan, &Installed, NULLPTR, NULLPTR);
+                if (!Result)
+                {
+                    fprintf(stderr, GetText(TEXT_CANNOT_READ_INSTALLED_PACKAGE_METADATA), Child.Data);
+                }
+                CPMIniFree(&Installed);
+            }
+        }
+        CPStringFree(&Child);
+    }
+    closedir(Directory);
+    return Result;
+}
+
+STATIC BOOLEAN VisitDependency(CONST CPM_PACKAGE_PLAN *Plan, USIZE Index, UINT8 State[CPM_MAX_PACKAGES], USIZE Stack[CPM_MAX_PACKAGES], USIZE Depth)
+{
+    CONST CPM_PACKAGE_NODE *Node = &Plan->Nodes[Index];
+    if (!Node->Active || Node->Skip || !Node->File || State[Index] == 2)
+    {
+        return TRUE;
+    }
+    if (State[Index] == 1)
+    {
+        USIZE First = 0;
+        while (First < Depth && Stack[First] != Index)
+        {
+            First++;
+        }
+        fputs(GetText(TEXT_DEPENDENCY_CYCLE), stderr);
+        for (USIZE Step = First; Step < Depth; Step++)
+        {
+            CONST CPM_PACKAGE_ID *Id = &Plan->Nodes[Stack[Step]].Id;
+            fprintf(stderr, "%s/%s -> ", Id->Author, Id->Name);
+        }
+        fprintf(stderr, "%s/%s\n", Node->Id.Author, Node->Id.Name);
+        return FALSE;
+    }
+
+    State[Index] = 1;
+    Stack[Depth] = Index;
+    for (USIZE Child = 0; Child < Plan->Count; Child++)
+    {
+        if ((Node->Dependencies & (UINT64_CONST(1) << Child)) && !VisitDependency(Plan, Child, State, Stack, Depth + 1))
+        {
+            return FALSE;
+        }
+    }
+    State[Index] = 2;
+    return TRUE;
+}
+
+STATIC BOOLEAN CheckDependencyCycles(CONST CPM_PACKAGE_PLAN *Plan)
+{
+    UINT8 State[CPM_MAX_PACKAGES] = {0};
+    USIZE Stack[CPM_MAX_PACKAGES];
+    for (USIZE Index = 0; Index < Plan->Count; Index++)
+    {
+        if (!VisitDependency(Plan, Index, State, Stack, 0))
+        {
+            return FALSE;
+        }
+    }
+    return TRUE;
+}
+
+STATIC BOOLEAN ResolvePlan(CPM_PACKAGE_PLAN *Plan, CONST CPM_PACKAGE_ID *Requested, CONST CPM_INI *Project)
+{
+    for (USIZE Attempt = 0; Attempt < CPM_MAX_PACKAGES; Attempt++)
+    {
+        ResetPlan(Plan);
+        if ((Requested && !RequirePackage(Plan, Requested, FALSE)) || !ReadDependencies(Plan, Project, Requested, NULLPTR) || (Requested && !ReadInstalledDependencies(Plan, Requested, "CPM_PACKAGES", 0)))
+        {
+            return FALSE;
+        }
+
+        BOOLEAN Retry = FALSE;
+        for (;;)
+        {
+            CPM_PACKAGE_NODE *Next = NULLPTR;
+            for (USIZE Index = 0; Index < Plan->Count; Index++)
+            {
+                CPM_PACKAGE_NODE *Node = &Plan->Nodes[Index];
+                if (!Node->Active || Node->Skip)
+                {
+                    continue;
+                }
+                if (Node->File && !Node->Override && (HasConflict(Node) || !MatchesVersion(Node, Node->Id.Version)))
+                {
+                    if (!ChooseVersion(Plan, Node, HasConflict(Node)))
+                    {
+                        return FALSE;
+                    }
+                    Retry = TRUE;
+                    break;
+                }
+                if (!Node->File && !Next)
+                {
+                    Next = Node;
+                }
+            }
+            if (Retry)
+            {
+                break;
+            }
+            if (!Next)
+            {
+                return CheckDependencyCycles(Plan);
+            }
+
+            if (!Next->Override && (HasConflict(Next) || !Next->Preferred[0] || !MatchesVersion(Next, Next->Preferred)))
+            {
+                if (!ChooseVersion(Plan, Next, HasConflict(Next)))
+                {
+                    return FALSE;
+                }
+            }
+            if (Next->Skip)
+            {
+                continue;
+            }
+
+            strcpy(Next->Id.Version, Next->Preferred);
+            Next->File     = DownloadRoute(&Next->Id, FALSE);
+            CPM_INI Ini    = {0};
+            BOOLEAN Result = Next->File && ReadManifest(Next->File, &Ini) && ReadDependencies(Plan, &Ini, NULLPTR, Next);
+            CPMIniFree(&Ini);
+            if (!Result)
+            {
+                return FALSE;
+            }
+        }
+    }
+    fputs(GetText(TEXT_DEPENDENCY_RESOLUTION_DID_NOT_CONVERGE), stderr);
+    return FALSE;
+}
+
+STATIC BOOLEAN Exists(CSTRING8 Path)
+{
+#ifdef _WIN32
+    return GetFileAttributesA(Path) != INVALID_FILE_ATTRIBUTES;
+#else
+    struct stat Info;
+    return lstat(Path, &Info) == 0;
+#endif
+}
+
+STATIC BOOLEAN IsLocalDirectory(CSTRING8 Path)
+{
+#ifdef _WIN32
+    DWORD Attributes = GetFileAttributesA(Path);
+    return Attributes != INVALID_FILE_ATTRIBUTES && (Attributes & FILE_ATTRIBUTE_DIRECTORY) && !(Attributes & FILE_ATTRIBUTE_REPARSE_POINT);
+#else
+    struct stat Info;
+    return lstat(Path, &Info) == 0 && S_ISDIR(Info.st_mode);
+#endif
+}
+
+STATIC BOOLEAN EnsureDirectory(CSTRING8 Path)
+{
+    return CPCreateDirectory(Path) == 0 && IsLocalDirectory(Path);
+}
+
+STATIC BOOLEAN FindInstalledVersion(CSTRING8 Parent, CPM_PACKAGE_NODE *Node)
+{
+    DIR *Directory = opendir(Parent);
+    if (!Directory)
+    {
+        return FALSE;
+    }
+
+    BOOLEAN        Result = TRUE;
+    struct dirent *Entry;
+    while ((Entry = readdir(Directory)))
+    {
+        CPM_VERSION Version;
+        if (!CPMVersionParse(Entry->d_name, &Version))
+        {
+            continue;
+        }
+        if (Node->Previous[0])
+        {
+            fprintf(stderr, GetText(TEXT_MULTIPLE_INSTALLED_VERSIONS_FOUND_IN), Parent);
+            Result = FALSE;
+            break;
+        }
+        snprintf(Node->Previous, sizeof(Node->Previous), "%s/%s", Parent, Entry->d_name);
+        if (!IsLocalDirectory(Node->Previous))
+        {
+            Result = FALSE;
+            break;
+        }
+    }
+    closedir(Directory);
+    return Result;
+}
+
+STATIC BOOLEAN StagePackage(CPM_PACKAGE_NODE *Node)
+{
+    CHAR8 Author[128];
+    CHAR8 Parent[256];
+    snprintf(Author, sizeof(Author), "CPM_PACKAGES/%s", Node->Id.Author);
+    snprintf(Parent, sizeof(Parent), "%s/%s", Author, Node->Id.Name);
+    Node->Previous[0] = '\0';
+    if (!EnsureDirectory(Author) || !EnsureDirectory(Parent) || !FindInstalledVersion(Parent, Node))
+    {
+        return FALSE;
+    }
+    snprintf(Node->Destination, sizeof(Node->Destination), "%s/%s", Parent, Node->Id.Version);
+    snprintf(Node->Stage, sizeof(Node->Stage), "%s/.cpm-part", Parent);
+    snprintf(Node->Backup, sizeof(Node->Backup), "%s/.cpm-backup", Parent);
+
+    if (Exists(Node->Backup))
+    {
+        fprintf(stderr, GetText(TEXT_AN_INSTALLATION_BACKUP_IS_STILL_PRESENT), Node->Backup);
+        return FALSE;
+    }
+
+    CPM_CONFIG Filter = {0};
+    BOOLEAN    Result = LoadInstallFilter(Node->File, &Node->Id, &Filter) && CreateStage(Node->Stage);
+    if (Result)
+    {
+        Node->Staged = TRUE;
+        Result       = ExtractPackage(Node->File, Node->Stage, &Filter);
+    }
+    CPMConfigFree(&Filter);
+    return Result;
+}
+
+STATIC BOOLEAN CommitPlan(CPM_PACKAGE_PLAN *Plan)
+{
+    for (USIZE Index = 0; Index < Plan->Count; Index++)
+    {
+        CPM_PACKAGE_NODE *Node = &Plan->Nodes[Index];
+        if (!Node->Staged)
+        {
+            continue;
+        }
+        if (Node->Previous[0])
+        {
+            if (!IsLocalDirectory(Node->Previous) || Exists(Node->Backup) || rename(Node->Previous, Node->Backup) != 0)
+            {
+                return FALSE;
+            }
+            Node->BackedUp = TRUE;
+        }
+        if (Exists(Node->Destination) || rename(Node->Stage, Node->Destination) != 0)
+        {
+            return FALSE;
+        }
+        Node->Staged    = FALSE;
+        Node->Installed = TRUE;
+    }
+    return TRUE;
+}
+
+STATIC BOOLEAN FinishPlan(CPM_PACKAGE_PLAN *Plan, BOOLEAN Keep)
+{
+    BOOLEAN Result = TRUE;
+    for (USIZE Index = Plan->Count; Index > 0;)
+    {
+        CPM_PACKAGE_NODE *Node = &Plan->Nodes[--Index];
+        if (Node->Staged)
+        {
+            Result       = RemoveTree(Node->Stage) && Result;
+            Node->Staged = FALSE;
+        }
+        if (!Keep && Node->Installed)
+        {
+            Result = RemoveTree(Node->Destination) && Result;
+        }
+        if (Node->BackedUp)
+        {
+            BOOLEAN Changed = Keep ? RemoveTree(Node->Backup) : rename(Node->Backup, Node->Previous) == 0;
+            Result          = Result && Changed;
+        }
+        Node->BackedUp  = FALSE;
+        Node->Installed = FALSE;
+    }
+    if (!Result)
+    {
+        fputs(GetText(TEXT_COULD_NOT_FINISH_PACKAGE_CLEANUP_CHECK_CPM_PACKAGES), stderr);
+    }
+    return Result;
+}
+
+STATIC BOOLEAN ReadBuildChoice(VOID)
+{
+    CPM_STRING Input = {0};
+    fputs(GetText(TEXT_BUILD_Y_N), stdout);
+    BOOLEAN Build = CPReadLine(&Input) && (strcmp(Input.Data, "y") == 0 || strcmp(Input.Data, "Y") == 0);
+    CPStringFree(&Input);
+    return Build;
+}
+
+STATIC INT32 InstallPackages(CONST CPM_PACKAGE_ID *Requested)
+{
+    CPM_INI Project = {0};
+    if (CPMIniLoad(&Project, "CPM.cfg", NULLPTR) != CPM_INI_OK || !EnsureDirectory("CPM_PACKAGES"))
+    {
+        CPMIniFree(&Project);
+        fputs(GetText(TEXT_RUN_INSTALL_FROM_A_CPM_PROJECT_DIRECTORY), stderr);
+        return CPM_ERROR;
+    }
+
+    CPM_PACKAGE_PLAN *Plan = calloc(1, sizeof(*Plan));
+    if (!Plan)
+    {
+        CPMIniFree(&Project);
+        return CPM_ERROR;
+    }
+
+    Plan->LastConflict = -1;
+    INT32 Result       = CPM_ERROR;
+    while (ResolvePlan(Plan, Requested, &Project))
+    {
+        BOOLEAN Staged  = TRUE;
+        USIZE   Changes = 0;
+        for (USIZE Index = 0; Index < Plan->Count && Staged; Index++)
+        {
+            CPM_PACKAGE_NODE *Node = &Plan->Nodes[Index];
+            if (Node->Active && !Node->Skip)
+            {
+                Staged = StagePackage(Node);
+                Changes++;
+            }
+        }
+        if (!Staged || !CommitPlan(Plan))
+        {
+            fputs(GetText(TEXT_COULD_NOT_INSTALL_PACKAGE_FILES), stderr);
+            FinishPlan(Plan, FALSE);
+            break;
+        }
+        if (!Changes)
+        {
+            puts(GetText(TEXT_NO_PACKAGES_INSTALLED));
+            Result = CPM_SUCCESS;
+            break;
+        }
+
+        CPM_STRING BuildConfig = {0}, BuildBackup = {0};
+        BOOLEAN    HadBuildConfig = FALSE;
+        if (!CPMUpdateExplicitConfig(&BuildConfig, &BuildBackup, &HadBuildConfig))
+        {
+            CPStringFree(&BuildConfig);
+            CPStringFree(&BuildBackup);
+            FinishPlan(Plan, FALSE);
+            break;
+        }
+
+        BOOLEAN HadConflict = Plan->LastConflict >= 0;
+        BOOLEAN Build       = HadConflict && ReadBuildChoice();
+        if (Build && CPMBuild() != CPM_SUCCESS)
+        {
+            BOOLEAN RestoredConfig = CPMFinishExplicitConfig(&BuildConfig, &BuildBackup, HadBuildConfig, FALSE);
+            CPStringFree(&BuildConfig);
+            CPStringFree(&BuildBackup);
+            if (!FinishPlan(Plan, FALSE) || !RestoredConfig)
+            {
+                break;
+            }
+            fputs(GetText(TEXT_BUILD_FAILED_PACKAGE_CHANGES_ROLLED_BACK), stderr);
+            if (Plan->LastConflict < 0 || !ChooseVersion(Plan, &Plan->Nodes[Plan->LastConflict], TRUE))
+            {
+                break;
+            }
+            continue;
+        }
+
+        if (HadConflict && !Build)
+        {
+            fputs(GetText(TEXT_BUILD_SKIPPED_KEEPING_PACKAGES_WITHOUT_CHECKING_COMPATIBILITY), stderr);
+        }
+        CONST CPM_PACKAGE_NODE *Root = &Plan->Nodes[0];
+        if (Requested && Root->Installed && !CPMRecordDependency(Root->Id.Author, Root->Id.Name, Root->Id.Version))
+        {
+            fputs(GetText(TEXT_COULD_NOT_UPDATE_DEPENDENCIES_IN_CPM_CFG), stderr);
+            if (!CPMFinishExplicitConfig(&BuildConfig, &BuildBackup, HadBuildConfig, FALSE))
+            {
+                fputs(GetText(TEXT_COULD_NOT_RESTORE_THE_PREVIOUS_BUILD_CONFIGURATION), stderr);
+            }
+            CPStringFree(&BuildConfig);
+            CPStringFree(&BuildBackup);
+            FinishPlan(Plan, FALSE);
+            break;
+        }
+
+        BOOLEAN KeptConfig = CPMFinishExplicitConfig(&BuildConfig, &BuildBackup, HadBuildConfig, TRUE);
+        CPStringFree(&BuildConfig);
+        CPStringFree(&BuildBackup);
+        if (FinishPlan(Plan, TRUE) && KeptConfig)
+        {
+            puts(GetText(TEXT_INSTALLED_PACKAGES_IN_CPM_PACKAGES));
+            Result = CPM_SUCCESS;
+        }
+        break;
+    }
+
+    ResetPlan(Plan);
+    free(Plan);
+    CPMIniFree(&Project);
+    return Result;
+}
+
+STATIC INT32 ClonePackage(CONST CPM_PACKAGE_ID *Id)
+{
+    if (Exists(Id->Name))
+    {
+        fprintf(stderr, GetText(TEXT_DESTINATION_ALREADY_EXISTS), Id->Name);
+        return CPM_ERROR;
+    }
+    FILE *File = DownloadRoute(Id, FALSE);
+    if (!File)
+    {
+        return CPM_ERROR;
+    }
+
+    CHAR8 Stage[128];
+    snprintf(Stage, sizeof(Stage), "%s.cpm-part", Id->Name);
+    BOOLEAN Result = CreateStage(Stage);
+    if (Result)
+    {
+        Result = ExtractPackage(File, Stage, NULLPTR) && !Exists(Id->Name) && rename(Stage, Id->Name) == 0;
+        if (!Result && !RemoveTree(Stage))
+        {
+            fprintf(stderr, GetText(TEXT_COULD_NOT_REMOVE), Stage);
+        }
+    }
+    fclose(File);
+    if (!Result)
+    {
+        fputs(GetText(TEXT_PACKAGE_COULD_NOT_BE_UNPACKED), stderr);
+        return CPM_ERROR;
+    }
+    printf(GetText(TEXT_CLONED_INTO), Id->Name);
+    return CPM_SUCCESS;
+}
+
+INT32 CPMPackage(CSTRING8 Identity, BOOLEAN Clone)
+{
+    if (!Identity && !Clone)
+    {
+        return InstallPackages(NULLPTR);
+    }
+    CPM_PACKAGE_ID Id = {0};
+    if (!ReadIdentity(Identity, &Id) || !SafeIdentity(&Id))
+    {
+        fputs(GetText(TEXT_USE_AUTHOR_PACKAGE_MAJOR_MINOR_PATCH), stderr);
+        return CPM_USAGE;
+    }
+    return Clone ? ClonePackage(&Id) : InstallPackages(&Id);
+}
+
+INT32 CPMRemove(CSTRING8 Identity)
+{
+    CPM_PACKAGE_ID Id = {0};
+    CHAR8          Exact[225];
+    INT32          Length = snprintf(Exact, sizeof(Exact), "%s/0.0.0", Identity);
+    if (Length <= 0 || (USIZE) Length >= sizeof(Exact) || !ReadIdentity(Exact, &Id) || !SafeIdentity(&Id))
+    {
+        fputs(GetText(TEXT_USAGE_CPM_REMOVE_AUTHOR_PACKAGE), stderr);
+        return CPM_USAGE;
+    }
+
+    CPM_INI Project = {0};
+    if (CPMIniLoad(&Project, "CPM.cfg", NULLPTR) != CPM_INI_OK)
+    {
+        fputs(GetText(TEXT_RUN_REMOVE_FROM_A_CPM_PROJECT_DIRECTORY), stderr);
+        return CPM_ERROR;
+    }
+
+    CHAR8 Key[204], Author[128], Parent[256];
+    snprintf(Key, sizeof(Key), "%s/%s", Id.Author, Id.Name);
+    snprintf(Author, sizeof(Author), "CPM_PACKAGES/%s", Id.Author);
+    snprintf(Parent, sizeof(Parent), "%s/%s", Author, Id.Name);
+    BOOLEAN Declared = CPMIniGet(&Project, "Dependencies", Key) != NULLPTR;
+    CPMIniFree(&Project);
+
+    CPM_PACKAGE_NODE Installed = {0};
+    if (Exists("CPM_PACKAGES") && !IsLocalDirectory("CPM_PACKAGES"))
+    {
+        return CPM_ERROR;
+    }
+    if (Exists(Author) && !IsLocalDirectory(Author))
+    {
+        return CPM_ERROR;
+    }
+    if (Exists(Parent) && (!IsLocalDirectory(Parent) || !FindInstalledVersion(Parent, &Installed)))
+    {
+        return CPM_ERROR;
+    }
+    if (!Declared && !Installed.Previous[0])
+    {
+        fprintf(stderr, GetText(TEXT_PACKAGE_IS_NOT_INSTALLED_OR_DECLARED), Key);
+        return CPM_USAGE;
+    }
+
+    CPM_PACKAGE_PLAN *Plan = calloc(1, sizeof(*Plan));
+    if (!Plan)
+    {
+        return CPM_ERROR;
+    }
+    BOOLEAN Checked  = !IsLocalDirectory("CPM_PACKAGES") || ReadInstalledDependencies(Plan, &Id, "CPM_PACKAGES", 0);
+    BOOLEAN Required = FALSE;
+    for (USIZE Index = 0; Index < Plan->Count; Index++)
+    {
+        CONST CPM_PACKAGE_ID *Other = &Plan->Nodes[Index].Id;
+        if (strcmp(Other->Author, Id.Author) == 0 && strcmp(Other->Name, Id.Name) == 0)
+        {
+            Required = TRUE;
+            break;
+        }
+    }
+    free(Plan);
+    if (!Checked || Required)
+    {
+        if (Required)
+        {
+            fprintf(stderr, GetText(TEXT_CANNOT_REMOVE_ANOTHER_INSTALLED_PACKAGE_REQUIRES_IT), Key);
+        }
+        return CPM_ERROR;
+    }
+
+    CHAR8 Backup[384];
+    snprintf(Backup, sizeof(Backup), "%s/.cpm-remove", Parent);
+    BOOLEAN Moved = Installed.Previous[0] != '\0';
+    if (Moved && (Exists(Backup) || rename(Installed.Previous, Backup) != 0))
+    {
+        fprintf(stderr, GetText(TEXT_COULD_NOT_MOVE_INSTALLED_PACKAGE), Key);
+        return CPM_ERROR;
+    }
+
+    CPM_STRING BuildConfig = {0}, BuildBackup = {0};
+    BOOLEAN    HadBuildConfig = FALSE;
+    BOOLEAN    Updated        = !Moved || CPMUpdateExplicitConfig(&BuildConfig, &BuildBackup, &HadBuildConfig);
+    BOOLEAN    Result         = Updated && (!Declared || CPMRecordDependency(Id.Author, Id.Name, NULLPTR));
+    BOOLEAN    Finalized      = !Updated || CPMFinishExplicitConfig(&BuildConfig, &BuildBackup, HadBuildConfig, Result);
+    if (!Finalized)
+    {
+        fputs(GetText(TEXT_COULD_NOT_FINALIZE_GENERATED_BUILD_CONFIGURATION), stderr);
+        if (!Result)
+        {
+            fputs(GetText(TEXT_CHECK_THE_BUILD_CONFIGURATION_BACKUP), stderr);
+        }
+    }
+    CPStringFree(&BuildConfig);
+    CPStringFree(&BuildBackup);
+    if (!Result)
+    {
+        if (Moved && rename(Backup, Installed.Previous) != 0)
+        {
+            fprintf(stderr, GetText(TEXT_COULD_NOT_RESTORE_BACKUP_REMAINS_AT), Key, Backup);
+        }
+        fputs(GetText(TEXT_COULD_NOT_FINISH_PACKAGE_REMOVAL), stderr);
+        return CPM_ERROR;
+    }
+
+    if (Moved && !RemoveTree(Backup))
+    {
+        fprintf(stderr, GetText(TEXT_REMOVED_PACKAGE_FROM_THE_BUILD_BUT_COULD_NOT), Backup);
+        return CPM_ERROR;
+    }
+    if (!Finalized)
+    {
+        return CPM_ERROR;
+    }
+    printf(GetText(TEXT_REMOVED), Key);
+    return CPM_SUCCESS;
+}

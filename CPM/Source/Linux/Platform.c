@@ -3,7 +3,9 @@
 // Copyright (C) 2026 CPM Developer kljj04
 
 #include <sys/stat.h>
+#include <fcntl.h>
 #include <StdInc.h>
+#include <Line.h>
 
 INT32 LinuxCreateDirectory(CSTRING8 Path)
 {
@@ -37,4 +39,65 @@ BOOLEAN LinuxDirectoryExists(CSTRING8 Path)
     }
 
     return S_ISDIR(Stat.st_mode);
+}
+
+CSTRING8 CPUserDirectory(VOID)
+{
+    return getenv("HOME");
+}
+
+FILE *CPOpenPrivate(CSTRING8 Path)
+{
+    INT32 Descriptor = open(Path, O_WRONLY | O_CREAT | O_EXCL, 0600);
+    if (Descriptor < 0)
+    {
+        return NULLPTR;
+    }
+    FILE *File = fdopen(Descriptor, "wb");
+    if (!File)
+    {
+        close(Descriptor);
+        unlink(Path);
+    }
+    return File;
+}
+
+BOOLEAN CPReadSecret(CPM_STRING *Line)
+{
+    if (fflush(stdout))
+    {
+        return FALSE;
+    }
+    if (!isatty(STDIN_FILENO))
+    {
+        return CPReadStream(Line);
+    }
+    struct termios Original;
+    if (tcgetattr(STDIN_FILENO, &Original) != 0)
+    {
+        return FALSE;
+    }
+    struct termios Mode = Original;
+    Mode.c_lflag &= ~(ECHO | ISIG);
+    if (tcsetattr(STDIN_FILENO, TCSANOW, &Mode) != 0)
+    {
+        return FALSE;
+    }
+    BOOLEAN Result   = CPReadStream(Line);
+    BOOLEAN Restored = tcsetattr(STDIN_FILENO, TCSANOW, &Original) == 0;
+    putchar('\n');
+    return Result && Restored;
+}
+
+BOOLEAN CPSystemKorean(VOID)
+{
+    return FALSE;
+}
+
+VOID CPDiscardPendingInput(VOID)
+{
+    if (isatty(STDIN_FILENO))
+    {
+        tcflush(STDIN_FILENO, TCIFLUSH);
+    }
 }

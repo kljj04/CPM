@@ -3,6 +3,7 @@
 // Copyright (C) 2026 CPM Developer kljj04
 
 #include <windows.h>
+#include <StdInc.h>
 #include <Line.h>
 
 BOOLEAN CPWriteText(CSTRING8 Text, USIZE Count)
@@ -29,8 +30,17 @@ BOOLEAN CPWriteText(CSTRING8 Text, USIZE Count)
 
 STATIC BOOLEAN EditLine(HANDLE Input, HANDLE Output, CPM_STRING *Line)
 {
-    USIZE Cursor = 0;
-    WCHAR High   = 0;
+    USIZE Cursor = Line->Length;
+    if (Cursor)
+    {
+        CONSOLE_SCREEN_BUFFER_INFO Info;
+        if (!GetConsoleScreenBufferInfo(Output, &Info) || !CPEdit(Line, &Cursor, CP_END, "", 0, Info.dwSize.X))
+        {
+            return FALSE;
+        }
+    }
+
+    WCHAR High = 0;
     while (TRUE)
     {
         INPUT_RECORD Record;

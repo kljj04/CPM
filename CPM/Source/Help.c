@@ -3,25 +3,31 @@
 // Copyright (C) 2026 CPM Developer kljj04
 
 #include <StdInc.h>
+#include <Texts.h>
 #include <Help.h>
 
 INT32 CPMPrintHelp(VOID)
 {
-    printf(COLOR_BRAND "CPM" ANSI_RESET " - C Package Manager\n\n");
+    fputs(GetText(TEXT_CPM_C_PACKAGE_MANAGER), stdout);
 
-    printf(COLOR_INFO "Usage:" ANSI_RESET " cpm <command> [arguments]\n\n");
+    fputs(GetText(TEXT_USAGE_CPM_COMMAND_ARGUMENTS), stdout);
 
-    printf(COLOR_BRAND "Commands:" ANSI_RESET "\n");
-    printf(COLOR_INFO "  init" ANSI_RESET "       Initialize a new project\n");
-    printf(COLOR_INFO "  build" ANSI_RESET "      Build the current project\n");
-    printf(COLOR_INFO "  install" ANSI_RESET "    Install dependencies\n");
-    printf(COLOR_INFO "  remove" ANSI_RESET "     Remove a package\n");
-    printf(COLOR_INFO "  search" ANSI_RESET "     Search for packages\n");
-    printf(COLOR_INFO "  help" ANSI_RESET "       Display this help message\n");
+    fputs(GetText(TEXT_COMMANDS), stdout);
+    fputs(GetText(TEXT_INIT_INITIALIZE_A_NEW_PROJECT), stdout);
+    fputs(GetText(TEXT_BUILD_BUILD_THE_CURRENT_PROJECT), stdout);
+    fputs(GetText(TEXT_AUTH_REGISTER_LOG_IN_LOG_OUT_OR_CHECK), stdout);
+    fputs(GetText(TEXT_LIST_LIST_INSTALLED_HEADERS_OR_SOURCES), stdout);
+    fputs(GetText(TEXT_PUBLISH_PACK_AND_UPLOAD_THE_CURRENT_PROJECT), stdout);
+    fputs(GetText(TEXT_UNPUBLISH_REMOVE_A_PUBLISHED_PACKAGE), stdout);
+    fputs(GetText(TEXT_INSTALL_INSTALL_A_MODULE_OR_RESTORE_DECLARED_DEPENDENCIES), stdout);
+    fputs(GetText(TEXT_CLONE_DOWNLOAD_A_PACKAGE_AND_EXTRACT_ALL_FILES), stdout);
+    fputs(GetText(TEXT_REMOVE_REMOVE_A_PACKAGE), stdout);
+    fputs(GetText(TEXT_SEARCH_SEARCH_PACKAGES_BY_NAME_OR_AUTHOR), stdout);
+    fputs(GetText(TEXT_HELP_DISPLAY_THIS_HELP_MESSAGE), stdout);
 
-    printf("\n" COLOR_BRAND "Flags:" ANSI_RESET "\n");
-    printf(COLOR_INFO "  -h, --help" ANSI_RESET "     Show this help message\n");
-    printf(COLOR_INFO "  -v, --version" ANSI_RESET "  Show the version of CPM\n");
+    fputs(GetText(TEXT_FLAGS), stdout);
+    fputs(GetText(TEXT_H_HELP_SHOW_THIS_HELP_MESSAGE), stdout);
+    fputs(GetText(TEXT_V_VERSION_SHOW_THE_VERSION_OF_CPM), stdout);
 
     return CPM_SUCCESS;
 }

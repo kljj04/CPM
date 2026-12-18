@@ -2,25 +2,23 @@
 // CPM Project
 // Copyright (C) 2026 CPM Developer kljj04
 
+#include <StdInc.h>
+#include <Texts.h>
 #include <Build.h>
 #include <Config.h>
-
-#ifndef _WIN32
-#include <sys/wait.h>
-#endif
 
 INT32 CPMBuild(VOID)
 {
     CPM_CONFIG Config = {0};
     if (!CPMConfigLoad(&Config, "CPM.cfg"))
     {
-        fprintf(stderr, COLOR_ERROR "Error:" ANSI_RESET " Cannot load CPM.cfg in the current directory.\n");
+        fputs(GetText(TEXT_CANNOT_LOAD_CPM_CFG_IN_THE_CURRENT_DIRECTORY), stderr);
         return CPM_ERROR;
     }
 
-    if (!Config.BuildCommand.Length || strcmp(Config.BuildSystem.Data, "Manual") == 0)
+    if (!Config.BuildCommand.Length || strcmp(Config.Type.Data, "Module") == 0 || strcmp(Config.BuildSystem.Data, "Manual") == 0)
     {
-        fprintf(stderr, COLOR_ERROR "Error:" ANSI_RESET " No build command is configured in CPM.cfg.\n");
+        fputs(GetText(TEXT_NO_BUILD_COMMAND_IS_CONFIGURED_IN_CPM_CFG), stderr);
         CPMConfigFree(&Config);
         return CPM_ERROR;
     }
@@ -29,21 +27,9 @@ INT32 CPMBuild(VOID)
     CPMConfigFree(&Config);
     if (Status == -1)
     {
-        perror("Cannot start build command");
+        perror(GetText(TEXT_CANNOT_START_BUILD_COMMAND));
         return CPM_ERROR;
     }
 
-#ifdef _WIN32
-    return Status;
-#else
-    if (WIFEXITED(Status))
-    {
-        return WEXITSTATUS(Status);
-    }
-    if (WIFSIGNALED(Status))
-    {
-        return 128 + WTERMSIG(Status);
-    }
-    return CPM_ERROR;
-#endif
+    return CPBuildExitStatus(Status);
 }

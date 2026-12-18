@@ -3,7 +3,9 @@
 // Copyright (C) 2026 CPM Developer kljj04
 
 #include <StdInc.h>
+#include <Texts.h>
 #include <Init.h>
+#include <List.h>
 
 STATIC BOOLEAN ReadField(CSTRING8 Prompt, CPM_STRING *Buffer)
 {
@@ -43,60 +45,12 @@ STATIC BOOLEAN ResolveGeneratePath(CPM_INIT_CONFIG *Config)
 STATIC BOOLEAN ReadBuildCommand(CPM_INIT_CONFIG *Config, CPM_STRING *Buffer)
 {
     CPM_STRING *Command = &Config->BuildCommand;
-    BOOLEAN Makefile = IsMakefile(Config->Mode);
-    CSTRING8 Path = Config->BuildPath.Data;
-    USIZE Length = Config->BuildPath.Length;
-
-    if (!Makefile)
-    {
-        while (Length && Path[Length - 1] != '/' && Path[Length - 1] != '\\')
-        {
-            Length--;
-        }
-        if (!Length)
-        {
-            Path   = ".";
-            Length = 1;
-        }
-    }
-
-#ifdef _WIN32
-    if (!CPStringAppend(Command, Makefile ? "make -f \"" : "cmake -S \""))
-    {
-        return FALSE;
-    }
-    for (USIZE Index = 0; Index < Length; Index++)
-    {
-        CHAR8 Character = Path[Index] == '\\' ? '/' : Path[Index];
-        if (!CPStringInsert(Command, Command->Length, &Character, 1))
-        {
-            return FALSE;
-        }
-    }
-    CSTRING8 Options = Makefile ? "\" -j%NUMBER_OF_PROCESSORS%" : "\" -B build && cmake --build build --parallel";
-#else
-    if (!CPStringAppend(Command, Makefile ? "make -f '" : "cmake -S '"))
-    {
-        return FALSE;
-    }
-    for (USIZE Index = 0; Index < Length; Index++)
-    {
-        CSTRING8 Character = Path + Index;
-        CSTRING8 Text = *Character == '\'' ? "'\\''" : Character;
-        USIZE Count = Text == Character ? 1 : 4;
-        if (!CPStringInsert(Command, Command->Length, Text, Count))
-        {
-            return FALSE;
-        }
-    }
-    CSTRING8 Options = Makefile ? "' -j$(nproc)" : "' -B build && cmake --build build --parallel";
-#endif
-    if (!CPStringAppend(Command, Options))
+    if (!CPDefaultBuildCommand(Command, IsMakefile(Config->Mode), Config->BuildPath.Data, Config->BuildPath.Length))
     {
         return FALSE;
     }
 
-    printf(COLOR_PROMPT "Build Command [%s]:" ANSI_RESET " ", Command->Data);
+    printf(GetText(TEXT_BUILD_COMMAND), Command->Data);
     if (!CPReadLine(Buffer))
     {
         return FALSE;
@@ -115,31 +69,52 @@ STATIC BOOLEAN ReadConfig(CPM_INIT_CONFIG *Config, CPM_STRING *Buffer)
     CHAR8 *EndPtr;
     LONG   Choice;
 
-    printf("\n" COLOR_SECTION "Package Information" ANSI_RESET "\n\n");
+    fputs(GetText(TEXT_PACKAGE_INFORMATION), stdout);
 
-    if (!ReadField("Project Name:", &Config->Name))
+    if (!ReadField(GetText(TEXT_PROJECT_NAME), &Config->Name))
     {
         return FALSE;
     }
 
-    if (!ReadField("Author:", &Config->Author))
+    if (!ReadField(GetText(TEXT_AUTHOR), &Config->Author))
     {
         return FALSE;
     }
 
-    if (!ReadField("Version:", &Config->Version))
+    if (!ReadField(GetText(TEXT_VERSION), &Config->Version))
     {
         return FALSE;
     }
 
-    if (!ReadField("Description:", &Config->Description))
+    if (!ReadField(GetText(TEXT_DESCRIPTION), &Config->Description))
     {
         return FALSE;
     }
 
-    printf("\n" COLOR_SECTION "Build Configuration" ANSI_RESET "\n\n" COLOR_OPTION "1." ANSI_RESET " Makefile " COLOR_DIM "(Generate CPMCONF.mk with -I flags)" ANSI_RESET "\n" COLOR_OPTION "2." ANSI_RESET " Makefile " COLOR_DIM "(Generate CPMCONF.mk with cpm list headers)" ANSI_RESET "\n" COLOR_OPTION "3." ANSI_RESET " CMake " COLOR_DIM "(Generate CPMCONF.cmake with -I flags)" ANSI_RESET "\n" COLOR_OPTION "4." ANSI_RESET " CMake " COLOR_DIM "(Generate CPMCONF.cmake with cpm list headers)" ANSI_RESET "\n" COLOR_OPTION "5." ANSI_RESET " Manual\n\n");
+    fputs(GetText(TEXT_PROJECT_TYPE_MODULE_PROJECT_BOTH), stdout);
+    if (!ReadField(GetText(TEXT_SELECT_PROJECT_TYPE), Buffer))
+    {
+        return FALSE;
+    }
 
-    if (!ReadField("Select build configuration (1-5):", Buffer))
+    Choice = strtol(Buffer->Data, &EndPtr, 10);
+    if (EndPtr == Buffer->Data || *EndPtr != '\0' || Choice < 1 || Choice > 3)
+    {
+        fputs(GetText(TEXT_INVALID_PROJECT_TYPE), stderr);
+        return FALSE;
+    }
+
+    CSTRING8 Types[] = {"Module", "Project", "Both"};
+    Config->Type     = Types[Choice - 1];
+    if (Choice == 1)
+    {
+        Config->Mode = BUILD_MANUAL;
+        return TRUE;
+    }
+
+    fputs(GetText(TEXT_BUILD_CONFIGURATION_MAKEFILE_GENERATE_CPMCONF_MK_WITH_I), stdout);
+
+    if (!ReadField(GetText(TEXT_SELECT_BUILD_CONFIGURATION), Buffer))
     {
         return FALSE;
     }
@@ -148,7 +123,7 @@ STATIC BOOLEAN ReadConfig(CPM_INIT_CONFIG *Config, CPM_STRING *Buffer)
 
     if (EndPtr == Buffer->Data || *EndPtr != '\0' || Choice < 1 || Choice > 5)
     {
-        fprintf(stderr, COLOR_ERROR "Error:" ANSI_RESET " Invalid choice.\n");
+        fputs(GetText(TEXT_INVALID_CHOICE), stderr);
         return FALSE;
     }
 
@@ -159,14 +134,14 @@ STATIC BOOLEAN ReadConfig(CPM_INIT_CONFIG *Config, CPM_STRING *Buffer)
         return TRUE;
     }
 
-    if (!ReadField(IsMakefile(Config->Mode) ? "Makefile Path:" : "CMakeLists.txt Path:", &Config->BuildPath))
+    if (!ReadField(IsMakefile(Config->Mode) ? GetText(TEXT_MAKEFILE_PATH) : GetText(TEXT_CMAKELISTS_TXT_PATH), &Config->BuildPath))
     {
         return FALSE;
     }
 
     if (!CPFileExists(Config->BuildPath.Data))
     {
-        fprintf(stderr, COLOR_ERROR "Error:" ANSI_RESET " Build file '%s' does not exist.\n", Config->BuildPath.Data);
+        fprintf(stderr, GetText(TEXT_BUILD_FILE_DOES_NOT_EXIST), Config->BuildPath.Data);
         return FALSE;
     }
 
@@ -177,13 +152,13 @@ STATIC BOOLEAN ReadConfig(CPM_INIT_CONFIG *Config, CPM_STRING *Buffer)
 
     if (!ResolveGeneratePath(Config))
     {
-        fprintf(stderr, COLOR_ERROR "Error:" ANSI_RESET " Invalid build file path.\n");
+        fputs(GetText(TEXT_INVALID_BUILD_FILE_PATH), stderr);
         return FALSE;
     }
 
     if (CPFileExists(Config->GeneratePath.Data) || CPDirectoryExists(Config->GeneratePath.Data))
     {
-        fprintf(stderr, COLOR_ERROR "Error:" ANSI_RESET " '%s' already exists.\n", Config->GeneratePath.Data);
+        fprintf(stderr, GetText(TEXT_ALREADY_EXISTS), Config->GeneratePath.Data);
         return FALSE;
     }
 
@@ -210,9 +185,14 @@ STATIC BOOLEAN GenerateConfig(CONST CPM_INIT_CONFIG *Config)
 
     BOOLEAN Result = TRUE;
 
-    if (fprintf(File, "[Package]\nName = %s\nAuthor = %s\nVersion = %s\nDescription = %s\n\n[Build]\nSystem = %s\nHeaderMode = %s\n", Config->Name.Data, Config->Author.Data, Config->Version.Data, Config->Description.Data, System, HeaderMode) < 0)
+    if (fprintf(File, "[Package]\nName = %s\nAuthor = %s\nVersion = %s\nDescription = %s\nType = %s\n", Config->Name.Data, Config->Author.Data, Config->Version.Data, Config->Description.Data, Config->Type) < 0)
     {
         Result = FALSE;
+    }
+
+    if (Result && strcmp(Config->Type, "Module") != 0)
+    {
+        Result = fprintf(File, "\n[Build]\nSystem = %s\nHeaderMode = %s\n", System, HeaderMode) >= 0;
     }
 
     if (Result && Config->Mode != BUILD_MANUAL)
@@ -223,7 +203,12 @@ STATIC BOOLEAN GenerateConfig(CONST CPM_INIT_CONFIG *Config)
         }
     }
 
-    if (Result && fprintf(File, "\n[Paths]\nSources =\nIncludes =\n\n[Dependencies]\n") < 0)
+    if (Result && strcmp(Config->Type, "Project") != 0 && fprintf(File, "\n[Paths]\nSources =\nIncludes =\nFiles =\n") < 0)
+    {
+        Result = FALSE;
+    }
+
+    if (Result && fprintf(File, "\n[Dependencies]\n") < 0)
     {
         Result = FALSE;
     }
@@ -236,114 +221,44 @@ STATIC BOOLEAN GenerateConfig(CONST CPM_INIT_CONFIG *Config)
     return Result;
 }
 
-STATIC BOOLEAN GenerateMakefile(CONST CPM_INIT_CONFIG *Config)
+STATIC BOOLEAN GenerateBuildConfig(CONST CPM_INIT_CONFIG *Config)
 {
     FILE *File = fopen(Config->GeneratePath.Data, "wx");
-
-    if (File == NULLPTR)
+    if (!File)
     {
         return FALSE;
     }
-
-    BOOLEAN Result = TRUE;
-
-    if (fprintf(File, "# Generated by CPM. DO NOT MODIFY THIS FILE.\n\n") < 0)
-    {
-        Result = FALSE;
-    }
-
-    if (Result)
-    {
-        if (Config->Mode == BUILD_MAKEFILE_EXPLICIT)
-        {
-            Result = fprintf(File, "CPM_INCLUDES =\nCPM_SOURCES =\n") >= 0;
-        }
-        else
-        {
-            Result = fprintf(File, "CPM_INCLUDES = $(shell cpm list headers)\nCPM_SOURCES = $(shell cpm list sources)\n") >= 0;
-        }
-    }
-
-    if (fclose(File) != 0)
-    {
-        Result = FALSE;
-    }
-
+    BOOLEAN Result = CPMWriteBuildConfig(File, IsMakefile(Config->Mode), IsExplicit(Config->Mode));
+    Result         = fclose(File) == 0 && Result;
     if (!Result)
     {
         remove(Config->GeneratePath.Data);
     }
-
-    return Result;
-}
-
-STATIC BOOLEAN GenerateCMake(CONST CPM_INIT_CONFIG *Config)
-{
-    FILE *File = fopen(Config->GeneratePath.Data, "wx");
-
-    if (File == NULLPTR)
-    {
-        return FALSE;
-    }
-
-    BOOLEAN Result = TRUE;
-
-    if (fprintf(File, "# Generated by CPM. DO NOT MODIFY THIS FILE.\n\n") < 0)
-    {
-        Result = FALSE;
-    }
-
-    if (Result)
-    {
-        if (Config->Mode == BUILD_CMAKE_EXPLICIT)
-        {
-            Result = fprintf(File, "set(CPM_INCLUDES \"\")\nset(CPM_SOURCES \"\")\n") >= 0;
-        }
-        else
-        {
-            Result = fprintf(File,
-                             "execute_process(COMMAND cpm list headers WORKING_DIRECTORY \"${CMAKE_SOURCE_DIR}\" OUTPUT_VARIABLE CPM_INCLUDES OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)\n"
-                             "execute_process(COMMAND cpm list sources WORKING_DIRECTORY \"${CMAKE_SOURCE_DIR}\" OUTPUT_VARIABLE CPM_SOURCES OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)\n"
-                             "separate_arguments(CPM_INCLUDES NATIVE_COMMAND \"${CPM_INCLUDES}\")\n"
-                             "separate_arguments(CPM_SOURCES NATIVE_COMMAND \"${CPM_SOURCES}\")\n") >= 0;
-        }
-    }
-
-    if (fclose(File) != 0)
-    {
-        Result = FALSE;
-    }
-
-    if (!Result)
-    {
-        remove(Config->GeneratePath.Data);
-    }
-
     return Result;
 }
 
 INT32 CPMInit(VOID)
 {
     CPM_INIT_CONFIG Config           = {0};
-    CPM_STRING Buffer           = {0};
-    INT32      Result           = CPM_ERROR;
-    BOOLEAN    BuildFileCreated = FALSE;
+    CPM_STRING      Buffer           = {0};
+    INT32           Result           = CPM_ERROR;
+    BOOLEAN         BuildFileCreated = FALSE;
 
     if (CPDirectoryExists("CPM_PACKAGES") || CPFileExists("CPM_PACKAGES"))
     {
-        fprintf(stderr, COLOR_ERROR "Error:" ANSI_RESET " CPM_PACKAGES already exists.\n");
+        fputs(GetText(TEXT_CPM_PACKAGES_ALREADY_EXISTS), stderr);
         return CPM_ERROR;
     }
 
     if (CPDirectoryExists("CPM.cfg"))
     {
-        fprintf(stderr, COLOR_ERROR "Error:" ANSI_RESET " CPM.cfg is a directory.\n");
+        fputs(GetText(TEXT_CPM_CFG_IS_A_DIRECTORY), stderr);
         return CPM_ERROR;
     }
 
     if (CPFileExists("CPM.cfg"))
     {
-        printf(COLOR_WARN "Warning:" ANSI_RESET " CPM.cfg file already exists. Overwrite? [y/N]: ");
+        fputs(GetText(TEXT_CPM_CFG_FILE_ALREADY_EXISTS_OVERWRITE_Y_N), stdout);
 
         if (!CPReadLine(&Buffer))
         {
@@ -352,12 +267,12 @@ INT32 CPMInit(VOID)
 
         if (strcmp(Buffer.Data, "y") != 0 && strcmp(Buffer.Data, "Y") != 0)
         {
-            printf(COLOR_INFO "Note:" ANSI_RESET " Aborting project initialization.\n");
+            fputs(GetText(TEXT_ABORTING_PROJECT_INITIALIZATION), stdout);
             goto Cleanup;
         }
     }
 
-    printf(COLOR_INFO "Note:" ANSI_RESET " Initializing a new project...\n");
+    fputs(GetText(TEXT_INITIALIZING_A_NEW_PROJECT), stdout);
 
     if (!ReadConfig(&Config, &Buffer))
     {
@@ -368,14 +283,14 @@ INT32 CPMInit(VOID)
     {
         if (IsMakefile(Config.Mode))
         {
-            if (!GenerateMakefile(&Config))
+            if (!GenerateBuildConfig(&Config))
             {
                 goto Fail;
             }
         }
         else
         {
-            if (!GenerateCMake(&Config))
+            if (!GenerateBuildConfig(&Config))
             {
                 goto Fail;
             }
@@ -384,7 +299,7 @@ INT32 CPMInit(VOID)
         BuildFileCreated = TRUE;
     }
 
-    if (CPCreateDirectory("CPM_PACKAGES") != 0)
+    if (CPCreateDirectory("CPM_PACKAGES") != 0 || CPCreateDirectory(".cpm") != 0 || !CPDirectoryExists(".cpm"))
     {
         goto Fail;
     }
@@ -394,15 +309,16 @@ INT32 CPMInit(VOID)
         goto Fail;
     }
 
-    printf("\n" COLOR_INFO "Note:" ANSI_RESET " Generated " COLOR_PKG "CPM.cfg" ANSI_RESET "\n");
-    printf(COLOR_INFO "Note:" ANSI_RESET " Created " COLOR_PKG "CPM_PACKAGES/" ANSI_RESET "\n");
+    fputs(GetText(TEXT_GENERATED_CPM_CFG), stdout);
+    fputs(GetText(TEXT_CREATED_CPM_PACKAGES), stdout);
+    fputs(GetText(TEXT_CREATED_CPM_HISTORY), stdout);
 
     if (BuildFileCreated)
     {
-        printf(COLOR_INFO "Note:" ANSI_RESET " Generated " COLOR_PKG "%s" ANSI_RESET "\n", Config.GeneratePath.Data);
+        printf(GetText(TEXT_GENERATED), Config.GeneratePath.Data);
     }
 
-    printf("\n" COLOR_SUCCESS "Success:" ANSI_RESET " Project initialized successfully!\n");
+    fputs(GetText(TEXT_PROJECT_INITIALIZED_SUCCESSFULLY), stdout);
 
     Result = CPM_SUCCESS;
     goto Cleanup;
@@ -413,7 +329,7 @@ Fail:
         remove(Config.GeneratePath.Data);
     }
 
-    fprintf(stderr, COLOR_ERROR "Error:" ANSI_RESET " Failed to initialize the project.\n");
+    fputs(GetText(TEXT_FAILED_TO_INITIALIZE_THE_PROJECT), stderr);
 
 Cleanup:
     CPStringFree(&Buffer);

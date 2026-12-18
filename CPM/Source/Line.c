@@ -2,9 +2,10 @@
 // CPM Project
 // Copyright (C) 2026 CPM Developer kljj04
 
+#include <StdInc.h>
 #include <Line.h>
 
-BOOLEAN CPReadStream(CPM_STRING *Line)
+STATIC BOOLEAN ReadStreamLine(CPM_STRING *Line)
 {
     CHAR8 Chunk[1024];
     while (fgets(Chunk, sizeof(Chunk), stdin))
@@ -30,7 +31,28 @@ BOOLEAN CPReadStream(CPM_STRING *Line)
     return TRUE;
 }
 
+BOOLEAN CPReadStream(CPM_STRING *Line)
+{
+    CPM_STRING Input  = {0};
+    BOOLEAN    Result = ReadStreamLine(&Input);
+    if (Result && Input.Length)
+    {
+        CPStringFree(Line);
+        *Line = Input;
+    }
+    else
+    {
+        CPStringFree(&Input);
+    }
+    return Result;
+}
+
 BOOLEAN CPReadLine(CPM_STRING *Line)
+{
+    return CPReadLineWithInitial(Line, "");
+}
+
+BOOLEAN CPReadLineWithInitial(CPM_STRING *Line, CSTRING8 Initial)
 {
     if (!Line || !CPStringReserve(Line, 0))
     {
@@ -38,7 +60,7 @@ BOOLEAN CPReadLine(CPM_STRING *Line)
     }
     Line->Length  = 0;
     Line->Data[0] = '\0';
-    if (fflush(stdout) || !CPConsoleRead(Line))
+    if ((Initial && !CPStringAppend(Line, Initial)) || fflush(stdout) || !CPConsoleRead(Line))
     {
         Line->Length  = 0;
         Line->Data[0] = '\0';

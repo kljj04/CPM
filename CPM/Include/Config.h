@@ -39,12 +39,14 @@ typedef struct
     CPM_STRING    Author;
     CPM_STRING    Version;
     CPM_STRING    Description;
+    CPM_STRING    Type;
     CPM_STRING    BuildSystem;
     CPM_STRING    HeaderMode;
     CPM_STRING    BuildPath;
     CPM_STRING    BuildCommand;
     CPM_PATH_LIST Sources;
     CPM_PATH_LIST Includes;
+    CPM_PATH_LIST Files;
     CPM_VERSION   ParsedVersion;
 } CPM_CONFIG;
 
@@ -63,3 +65,8 @@ VOID           CPMIniFree(CPM_INI *Ini);
 BOOLEAN        CPMConfigLoad(CPM_CONFIG *Config, CSTRING8 Path);
 VOID           CPMConfigFree(CPM_CONFIG *Config);
 BOOLEAN        CPMVersionParse(CSTRING8 Text, CPM_VERSION *Version);
+
+BOOLEAN CPMPathsParse(CPM_PATH_LIST *Paths, CSTRING8 Text);
+VOID    CPMPathsFree(CPM_PATH_LIST *Paths);
+
+BOOLEAN CPMRecordDependency(CSTRING8 Author, CSTRING8 Name, CSTRING8 Version);

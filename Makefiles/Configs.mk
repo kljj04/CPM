@@ -12,22 +12,27 @@ RWildcard     = $(foreach d,$(wildcard $(1:=/*)),$(call RWildcard,$d,$2) $(filte
 
 DEPFLAGS     := -MMD -MP
 
+VERSION := $(shell sed -n 's/^Version *= *//p' CPM.cfg)
+
 ifeq ($(OS),Windows_NT)
     TARGET_OS ?= Windows
 else
     TARGET_OS ?= Linux
 endif
 
-CPM_SRCS := $(call RWildcard,CPM,*.c)
+CPM_SRCS := $(call RWildcard,CPM,*.c) $(CPM_SOURCES)
 
 ifeq ($(TARGET_OS),Windows)
     TARGET_FLAGS := --target=x86_64-w64-windows-gnu
     ENTRY_FLAGS  :=
+    STATIC_DEFINES := -DCURL_STATICLIB -DLIBARCHIVE_STATIC
+    SYSTEM_LIBS := -lws2_32 -lcrypt32 -lbcrypt -lsecur32 -liphlpapi -ladvapi32 -lnormaliz
     CPM_TARGET   := Build/Binaries/cpm.exe
     CPM_SRCS     := $(filter-out CPM/Source/Linux/%,$(CPM_SRCS))
 else ifeq ($(TARGET_OS),Linux)
     TARGET_FLAGS := --target=x86_64-linux-gnu
     ENTRY_FLAGS  := -Wl,--defsym=main=Main
+    SYSTEM_LIBS := -lssl -lcrypto -pthread
     CPM_TARGET   := Build/Binaries/cpm
     CPM_SRCS     := $(filter-out CPM/Source/Windows/%,$(CPM_SRCS))
 else
@@ -48,7 +53,9 @@ else
 endif
 
 BASE_CFLAGS := $(TARGET_FLAGS) -std=gnu23 -Wall -Wextra -Wunused-variable -fcolor-diagnostics $(OPTFLAGS) $(DEPFLAGS)
-CPM_CFLAGS  := $(BASE_CFLAGS) -ICommon -ICPM/Include
+EXTERNAL_LIB_DIR := External/Libraries/$(TARGET_OS)
+CPM_CFLAGS       := $(BASE_CFLAGS) $(STATIC_DEFINES) -ICommon -ICPM/Include -I$(EXTERNAL_LIB_DIR)/Include $(CPM_INCLUDES) -DCPM_VERSION_STRING=\"$(VERSION)\"
+CPM_ARCHIVES     := $(addprefix $(EXTERNAL_LIB_DIR)/Binary/,libcurl.a libarchive.a libz.a)
 
 CPM_LDFLAGS := $(TARGET_FLAGS) -fuse-ld=lld $(ENTRY_FLAGS) $(SANFLAGS)
 

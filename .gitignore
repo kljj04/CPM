@@ -1,4 +1,6 @@
 /Build/
+/.cpm/
 /.idea/
 /Logs/
 /.vscode/
+/Scripts/PublishCLI.sh
