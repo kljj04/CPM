@@ -36,7 +36,7 @@ cpm paths headers --cmake
 cpm paths sources --cmake
 ```
 
-For Make, header output contains `-I` flags. Source output contains source file paths. Select the Make or CMake integration during `cpm init`, or use these commands in your own build setup.
+For Make, header output contains `-I` flags. Source output contains source file paths. Select the Make or CMake integration during `cpm init`, or use these commands in your own build setup. If the build file you specify does not exist, `cpm init` offers to create it and include the generated CPM configuration.
 
 ## Publish a package
 

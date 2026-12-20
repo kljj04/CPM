@@ -26,6 +26,8 @@ typedef struct
     CPM_STRING     GeneratePath;
     CSTRING8       Type;
     CPM_BUILD_MODE Mode;
+    BOOLEAN        CreateBuildFile;
+    BOOLEAN        Cancelled;
 } CPM_INIT_CONFIG;
 
 INT32 CPMInit(VOID);

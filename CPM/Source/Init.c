@@ -139,20 +139,32 @@ STATIC BOOLEAN ReadConfig(CPM_INIT_CONFIG *Config, CPM_STRING *Buffer)
         return FALSE;
     }
 
+    if (!Config->BuildPath.Length || strpbrk(Config->BuildPath.Data, "\r\n") ||
+        strchr("/\\", Config->BuildPath.Data[Config->BuildPath.Length - 1]) ||
+        CPDirectoryExists(Config->BuildPath.Data) || !ResolveGeneratePath(Config) ||
+        strcmp(Config->BuildPath.Data, Config->GeneratePath.Data) == 0)
+    {
+        fputs(GetText(TEXT_INVALID_BUILD_FILE_PATH), stderr);
+        return FALSE;
+    }
+
     if (!CPFileExists(Config->BuildPath.Data))
     {
-        fprintf(stderr, GetText(TEXT_BUILD_FILE_DOES_NOT_EXIST), Config->BuildPath.Data);
-        return FALSE;
+        printf(GetText(TEXT_CREATE_MISSING_BUILD_FILE), Config->BuildPath.Data);
+        if (!CPReadLine(Buffer))
+        {
+            return FALSE;
+        }
+        if (Buffer->Length && strcmp(Buffer->Data, "y") != 0 && strcmp(Buffer->Data, "Y") != 0)
+        {
+            Config->Cancelled = TRUE;
+            return FALSE;
+        }
+        Config->CreateBuildFile = TRUE;
     }
 
     if (!ReadBuildCommand(Config, Buffer))
     {
-        return FALSE;
-    }
-
-    if (!ResolveGeneratePath(Config))
-    {
-        fputs(GetText(TEXT_INVALID_BUILD_FILE_PATH), stderr);
         return FALSE;
     }
 
@@ -237,12 +249,90 @@ STATIC BOOLEAN GenerateBuildConfig(CONST CPM_INIT_CONFIG *Config)
     return Result;
 }
 
+STATIC BOOLEAN EnsureBuildParent(CPM_STRING *Path)
+{
+    for (USIZE Index = 1; Index + 1 < Path->Length; Index++)
+    {
+        CHAR8 Separator = Path->Data[Index];
+        if (Separator != '/' && Separator != '\\')
+        {
+            continue;
+        }
+#ifdef _WIN32
+        if (Index == 2 && Path->Data[1] == ':')
+        {
+            continue;
+        }
+#endif
+        Path->Data[Index] = '\0';
+        BOOLEAN Ready = CPDirectoryExists(Path->Data) || CPCreateDirectory(Path->Data) == 0;
+        Path->Data[Index] = Separator;
+        if (!Ready)
+        {
+            return FALSE;
+        }
+    }
+    return TRUE;
+}
+
+STATIC BOOLEAN GenerateBuildFile(CPM_INIT_CONFIG *Config)
+{
+    if (!EnsureBuildParent(&Config->BuildPath))
+    {
+        return FALSE;
+    }
+    FILE *File = fopen(Config->BuildPath.Data, "wx");
+    if (!File)
+    {
+        return FALSE;
+    }
+
+    BOOLEAN Result;
+    if (IsMakefile(Config->Mode))
+    {
+        Result = fputs(".DEFAULT_GOAL := all\n\ninclude ", File) >= 0;
+        for (CSTRING8 Byte = Config->GeneratePath.Data; Result && *Byte; Byte++)
+        {
+            CHAR8 Character = *Byte;
+#ifdef _WIN32
+            if (Character == '\\')
+            {
+                Character = '/';
+            }
+#endif
+            if (Character == ' ' || Character == '#' || Character == '\t')
+            {
+                Result = fputc('\\', File) != EOF;
+            }
+            else if (Character == '$')
+            {
+                Result = fputc('$', File) != EOF;
+            }
+            Result = Result && fputc(Character, File) != EOF;
+        }
+        Result = Result && fputs("\n\n.PHONY: all\nall:\n", File) >= 0;
+    }
+    else
+    {
+        Result = fputs("cmake_minimum_required(VERSION 3.20)\n"
+                       "project(CPMProject LANGUAGES C)\n\n"
+                       "include(\"${CMAKE_CURRENT_LIST_DIR}/CPMCONF.cmake\")\n", File) >= 0;
+    }
+    Result = fclose(File) == 0 && Result;
+    if (!Result)
+    {
+        remove(Config->BuildPath.Data);
+    }
+    return Result;
+}
+
 INT32 CPMInit(VOID)
 {
     CPM_INIT_CONFIG Config           = {0};
     CPM_STRING      Buffer           = {0};
     INT32           Result           = CPM_ERROR;
     BOOLEAN         BuildFileCreated = FALSE;
+    BOOLEAN         TemplateCreated  = FALSE;
 
     if (CPDirectoryExists("CPM_PACKAGES") || CPFileExists("CPM_PACKAGES"))
     {
@@ -276,27 +366,30 @@ INT32 CPMInit(VOID)
 
     if (!ReadConfig(&Config, &Buffer))
     {
+        if (Config.Cancelled)
+        {
+            fputs(GetText(TEXT_ABORTING_PROJECT_INITIALIZATION), stdout);
+            Result = CPM_SUCCESS;
+            goto Cleanup;
+        }
         goto Fail;
     }
 
     if (Config.Mode != BUILD_MANUAL)
     {
-        if (IsMakefile(Config.Mode))
+        if (Config.CreateBuildFile)
         {
-            if (!GenerateBuildConfig(&Config))
+            TemplateCreated = GenerateBuildFile(&Config);
+            if (!TemplateCreated)
             {
                 goto Fail;
             }
         }
-        else
+        BuildFileCreated = GenerateBuildConfig(&Config);
+        if (!BuildFileCreated)
         {
-            if (!GenerateBuildConfig(&Config))
-            {
-                goto Fail;
-            }
+            goto Fail;
         }
-
-        BuildFileCreated = TRUE;
     }
 
     if (CPCreateDirectory("CPM_PACKAGES") != 0 || CPCreateDirectory(".cpm") != 0 || !CPDirectoryExists(".cpm"))
@@ -313,6 +406,10 @@ INT32 CPMInit(VOID)
     fputs(GetText(TEXT_CREATED_CPM_PACKAGES), stdout);
     fputs(GetText(TEXT_CREATED_CPM_HISTORY), stdout);
 
+    if (TemplateCreated)
+    {
+        printf(GetText(TEXT_GENERATED), Config.BuildPath.Data);
+    }
     if (BuildFileCreated)
     {
         printf(GetText(TEXT_GENERATED), Config.GeneratePath.Data);
@@ -324,6 +421,10 @@ INT32 CPMInit(VOID)
     goto Cleanup;
 
 Fail:
+    if (TemplateCreated)
+    {
+        remove(Config.BuildPath.Data);
+    }
     if (BuildFileCreated)
     {
         remove(Config.GeneratePath.Data);
