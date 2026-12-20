@@ -1760,14 +1760,33 @@ STATIC BOOLEAN CopyGlobalExecutable(FILE *File, CSTRING8 Binary, CSTRING8 Destin
 #ifndef _WIN32
         Result = Result && (archive_entry_perm(Entry) & 0111);
 #endif
-        Output = Result ? fopen(Destination, "wbx") : NULLPTR;
+        if (!Result)
+        {
+            fprintf(stderr, GetText(TEXT_GLOBAL_BINARY_INVALID), Binary);
+            break;
+        }
+        Output = CPOpenPrivate(Destination);
+        if (!Output)
+        {
+            fprintf(stderr, GetText(TEXT_GLOBAL_FILE_CREATE_FAILED), Destination, strerror(errno));
+        }
         Result = Output != NULLPTR;
         CHAR8 Buffer[8192];
         while (Result && Size > 0)
         {
             USIZE Amount = Size < (INT64) sizeof(Buffer) ? (USIZE) Size : sizeof(Buffer);
             la_ssize_t Count = archive_read_data(Reader, Buffer, Amount);
-            Result = Count > 0 && fwrite(Buffer, 1, (USIZE) Count, Output) == (USIZE) Count;
+            if (Count <= 0)
+            {
+                fprintf(stderr, GetText(TEXT_GLOBAL_BINARY_INVALID), Binary);
+                Result = FALSE;
+                break;
+            }
+            Result = fwrite(Buffer, 1, (USIZE) Count, Output) == (USIZE) Count;
+            if (!Result)
+            {
+                fprintf(stderr, GetText(TEXT_GLOBAL_FILE_WRITE_FAILED), Destination, strerror(errno));
+            }
             Size -= Count;
         }
         break;
@@ -1782,7 +1801,11 @@ STATIC BOOLEAN CopyGlobalExecutable(FILE *File, CSTRING8 Binary, CSTRING8 Destin
 #ifndef _WIN32
         Result = Result && fchmod(fileno(Output), 0755) == 0;
 #endif
-        Result = fclose(Output) == 0 && Result;
+        if (fclose(Output) != 0)
+        {
+            fprintf(stderr, GetText(TEXT_GLOBAL_FILE_WRITE_FAILED), Destination, strerror(errno));
+            Result = FALSE;
+        }
         if (!Result)
         {
             remove(Destination);
@@ -1791,27 +1814,56 @@ STATIC BOOLEAN CopyGlobalExecutable(FILE *File, CSTRING8 Binary, CSTRING8 Destin
     return Found && Result;
 }
 
-STATIC BOOLEAN GlobalPaths(CONST CPM_PACKAGE_ID *Id, BOOLEAN Create, CPM_STRING *Bin, CPM_STRING *Record, CPM_STRING *Lock)
+STATIC BOOLEAN GlobalDirectory(CSTRING8 Path, BOOLEAN Create, BOOLEAN Report)
+{
+    if (!Create)
+    {
+        return IsLocalDirectory(Path);
+    }
+    INT32 Status = CPCreateDirectory(Path);
+    if (Status == 0 && IsLocalDirectory(Path))
+    {
+        return TRUE;
+    }
+    if (Report)
+    {
+        if (Status == 0)
+        {
+            fprintf(stderr, GetText(TEXT_GLOBAL_DIRECTORY_INVALID), Path);
+        }
+        else
+        {
+            fprintf(stderr, GetText(TEXT_GLOBAL_FILE_CREATE_FAILED), Path, strerror(errno));
+        }
+    }
+    return FALSE;
+}
+
+STATIC BOOLEAN GlobalPaths(CONST CPM_PACKAGE_ID *Id, BOOLEAN Create, BOOLEAN Report, CPM_STRING *Bin, CPM_STRING *Record, CPM_STRING *Lock)
 {
     CSTRING8 Home = CPUserDirectory();
     CPM_STRING Work = {0}, Records = {0};
+    if ((!Home || !*Home) && Report)
+    {
+        fputs(GetText(TEXT_GLOBAL_HOME_MISSING), stderr);
+    }
     BOOLEAN Result = Home && *Home && JoinPath(&Work, Home, ".cpm") &&
-                     (Create ? EnsureDirectory(Work.Data) : IsLocalDirectory(Work.Data)) &&
+                     GlobalDirectory(Work.Data, Create, Report) &&
                      JoinPath(Lock, Work.Data, ".global-build") && JoinPath(&Records, Work.Data, "global");
     if (Result)
     {
-        Result = (Create ? EnsureDirectory(Records.Data) : IsLocalDirectory(Records.Data)) &&
+        Result = GlobalDirectory(Records.Data, Create, Report) &&
                  CPStringAppend(&Records, "/") && CPStringAppend(&Records, Id->Author) &&
-                 (Create ? EnsureDirectory(Records.Data) : IsLocalDirectory(Records.Data)) &&
+                 GlobalDirectory(Records.Data, Create, Report) &&
                  JoinPath(Record, Records.Data, Id->Name);
     }
 #ifdef _WIN32
     Result = Result && CPStringAppend(Bin, Work.Data);
 #else
     Result = Result && JoinPath(Bin, Home, ".local") &&
-             (Create ? EnsureDirectory(Bin->Data) : IsLocalDirectory(Bin->Data));
+             GlobalDirectory(Bin->Data, Create, Report);
 #endif
-    Result = Result && CPStringAppend(Bin, "/bin") && (Create ? EnsureDirectory(Bin->Data) : IsLocalDirectory(Bin->Data));
+    Result = Result && CPStringAppend(Bin, "/bin") && GlobalDirectory(Bin->Data, Create, Report);
     CPStringFree(&Records);
     CPStringFree(&Work);
     return Result;
@@ -1829,17 +1881,110 @@ BOOLEAN CPMValidInstallBinary(CSTRING8 Path, BOOLEAN Windows)
     return ValidName(Name, Length) && (!Windows || (Length > 4 && curl_strnequal(Name + Length - 4, ".exe", 4)));
 }
 
-STATIC BOOLEAN ReadGlobalRecord(CSTRING8 Record, CHAR8 Base[102])
+STATIC BOOLEAN ReadGlobalRecord(CSTRING8 Record, CHAR8 Base[102], CHAR8 Version[102])
 {
     FILE *Entry = fopen(Record, "rb");
     if (!Entry)
     {
         return FALSE;
     }
-    BOOLEAN Valid = fgets(Base, 102, Entry) && feof(Entry) &&
-                    ValidName(Base, strlen(Base)) && SafeArchivePath(Base);
+    BOOLEAN Valid = fgets(Base, 102, Entry) != NULLPTR;
+    if (Valid)
+    {
+        CHAR8 *Newline = strchr(Base, '\n');
+        if (Newline)
+        {
+            *Newline = '\0';
+            CHAR8 Value[102];
+            CPM_VERSION Parsed;
+            Valid = fgets(Value, sizeof(Value), Entry) && feof(Entry) && CPMVersionParse(Value, &Parsed);
+            if (Valid && Version)
+            {
+                strcpy(Version, Value);
+            }
+        }
+        else
+        {
+            Valid = feof(Entry) != 0;
+        }
+    }
     fclose(Entry);
-    return Valid;
+    return Valid && ValidName(Base, strlen(Base)) && SafeArchivePath(Base);
+}
+
+STATIC BOOLEAN WriteGlobalRecord(CSTRING8 Record, CSTRING8 Base, CSTRING8 Version)
+{
+    FILE *Entry = CPOpenPrivate(Record);
+    if (!Entry)
+    {
+        return FALSE;
+    }
+    BOOLEAN Written = fprintf(Entry, "%s\n%s", Base, Version) > 0;
+    Written = fclose(Entry) == 0 && Written;
+    if (!Written)
+    {
+        remove(Record);
+    }
+    return Written;
+}
+
+STATIC BOOLEAN RunningGlobalCPM(CSTRING8 Path)
+{
+#ifdef _WIN32
+    CHAR8 Module[32768];
+    DWORD Length = GetModuleFileNameA(NULLPTR, Module, sizeof(Module));
+    DWORD Attributes = GetFileAttributesA(Path);
+    if (!Length || Length >= sizeof(Module) || Attributes == INVALID_FILE_ATTRIBUTES ||
+        (Attributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)))
+    {
+        return FALSE;
+    }
+    CHAR8 *Absolute = _fullpath(NULLPTR, Path, 0);
+    if (Absolute)
+    {
+        for (CHAR8 *Character = Absolute; *Character; Character++)
+        {
+            if (*Character == '/')
+            {
+                *Character = '\\';
+            }
+        }
+    }
+    BOOLEAN Match = Absolute && _stricmp(Module, Absolute) == 0;
+    free(Absolute);
+    return Match;
+#else
+    struct stat Running, Installed;
+    return stat("/proc/self/exe", &Running) == 0 && lstat(Path, &Installed) == 0 &&
+           S_ISREG(Installed.st_mode) && Running.st_dev == Installed.st_dev && Running.st_ino == Installed.st_ino;
+#endif
+}
+
+VOID CPMRegisterGlobalSelf(VOID)
+{
+    CSTRING8 Home = CPUserDirectory();
+#ifdef _WIN32
+    CSTRING8 Relative = ".cpm/bin/cpm.exe";
+    CSTRING8 Base = "cpm.exe";
+#else
+    CSTRING8 Relative = ".local/bin/cpm";
+    CSTRING8 Base = "cpm";
+#endif
+    CPM_STRING Path = {0}, Bin = {0}, Record = {0}, Lock = {0};
+    CPM_PACKAGE_ID Id = {.Author = "kljj04", .Name = "CPM-CLI"};
+    if (Home && *Home && JoinPath(&Path, Home, Relative) && RunningGlobalCPM(Path.Data) &&
+        GlobalPaths(&Id, TRUE, FALSE, &Bin, &Record, &Lock) && !Exists(Record.Data) && CreateStage(Lock.Data))
+    {
+        if (RunningGlobalCPM(Path.Data))
+        {
+            WriteGlobalRecord(Record.Data, Base, CPM_VERSION_STRING);
+        }
+        RemoveTree(Lock.Data);
+    }
+    CPStringFree(&Lock);
+    CPStringFree(&Record);
+    CPStringFree(&Bin);
+    CPStringFree(&Path);
 }
 
 STATIC BOOLEAN ReplaceGlobalExecutable(FILE *Archive, CSTRING8 Binary, CSTRING8 Destination, CSTRING8 Lock)
@@ -1888,13 +2033,69 @@ STATIC INT32 InstallGlobal(CSTRING8 Identity, BOOLEAN Update)
         return Result;
     }
 
-    CHAR8 Receipt[33];
-    FILE *Archive = DownloadRoute(&Id, Receipt);
+    if (Update && strcmp(Id.Author, "kljj04") == 0 && strcmp(Id.Name, "CPM-CLI") == 0 &&
+        CompareVersions(Id.Version, CPM_VERSION_STRING) <= 0)
+    {
+        CPM_STRING Path = {0};
+#ifdef _WIN32
+        CSTRING8 Relative = ".cpm/bin/cpm.exe";
+#else
+        CSTRING8 Relative = ".local/bin/cpm";
+#endif
+        CSTRING8 Home = CPUserDirectory();
+        BOOLEAN Current = Home && *Home && JoinPath(&Path, Home, Relative) && RunningGlobalCPM(Path.Data);
+        CPStringFree(&Path);
+        if (Current)
+        {
+            printf(GetText(TEXT_GLOBAL_ALREADY_CURRENT), Id.Author, Id.Name, CPM_VERSION_STRING);
+            return CPM_SUCCESS;
+        }
+    }
+
+    CPM_STRING Bin = {0}, Record = {0}, Lock = {0}, Destination = {0};
+    CPM_INI Ini = {0};
+    FILE *Archive = NULLPTR;
+    CHAR8 Receipt[33], Previous[102], PreviousVersion[102] = {0};
+    BOOLEAN Ready = GlobalPaths(&Id, !Update, TRUE, &Bin, &Record, &Lock);
+    BOOLEAN Locked = Ready && CreateStage(Lock.Data);
+    BOOLEAN Installed = FALSE;
+    Result = CPM_ERROR;
+    if (!Locked)
+    {
+        if (Ready)
+        {
+            fprintf(stderr, GetText(TEXT_GLOBAL_LOCK_FAILED), Lock.Data, strerror(errno));
+        }
+        else
+        {
+            fputs(GetText(TEXT_GLOBAL_INSTALL_FAILED), stderr);
+        }
+        goto Cleanup;
+    }
+    if (Update)
+    {
+        if (!ReadGlobalRecord(Record.Data, Previous, PreviousVersion))
+        {
+            fprintf(stderr, GetText(TEXT_GLOBAL_NOT_INSTALLED), Id.Author, Id.Name);
+            goto Cleanup;
+        }
+        if (!JoinPath(&Destination, Bin.Data, Previous))
+        {
+            goto Cleanup;
+        }
+        if (PreviousVersion[0] && CompareVersions(PreviousVersion, Id.Version) >= 0 && Exists(Destination.Data))
+        {
+            printf(GetText(TEXT_GLOBAL_ALREADY_CURRENT), Id.Author, Id.Name, PreviousVersion);
+            Result = CPM_SUCCESS;
+            goto Cleanup;
+        }
+    }
+
+    Archive = DownloadRoute(&Id, Receipt);
     if (!Archive)
     {
-        return CPM_ERROR;
+        goto Cleanup;
     }
-    CPM_INI Ini = {0};
     BOOLEAN Valid = ReadManifest(Archive, &Ini);
 #ifdef _WIN32
     CSTRING8 Binary = CPMIniGet(&Ini, "Install", "WindowsBinary");
@@ -1920,30 +2121,37 @@ STATIC INT32 InstallGlobal(CSTRING8 Identity, BOOLEAN Update)
     if (!Valid)
     {
         fputs(GetText(TEXT_GLOBAL_BINARY_NOT_DECLARED), stderr);
-        CPMIniFree(&Ini);
-        fclose(Archive);
-        return CPM_ERROR;
+        goto Cleanup;
     }
 
-    CPM_STRING Bin = {0}, Record = {0}, Lock = {0}, Destination = {0};
-    BOOLEAN Locked = GlobalPaths(&Id, !Update, &Bin, &Record, &Lock) && CreateStage(Lock.Data);
-    BOOLEAN Installed = FALSE;
-    if (Locked && JoinPath(&Destination, Bin.Data, Base))
+    if (Update || JoinPath(&Destination, Bin.Data, Base))
     {
         if (Update)
         {
-            CHAR8 Previous[102];
-            if (!ReadGlobalRecord(Record.Data, Previous))
-            {
-                fprintf(stderr, GetText(TEXT_GLOBAL_NOT_INSTALLED), Id.Author, Id.Name);
-            }
-            else if (strcmp(Previous, Base) != 0)
+            if (strcmp(Previous, Base) != 0)
             {
                 fputs(GetText(TEXT_GLOBAL_UPDATE_CHANGED_NAME), stderr);
             }
             else
             {
-                Installed = ReplaceGlobalExecutable(Archive, Binary, Destination.Data, Lock.Data);
+                CPM_STRING NextRecord = {0};
+                if (JoinPath(&NextRecord, Lock.Data, "record") && WriteGlobalRecord(NextRecord.Data, Base, Id.Version))
+                {
+                    Installed = ReplaceGlobalExecutable(Archive, Binary, Destination.Data, Lock.Data);
+                    if (Installed)
+                    {
+#ifdef _WIN32
+                        BOOLEAN Recorded = MoveFileExA(NextRecord.Data, Record.Data, MOVEFILE_REPLACE_EXISTING) != 0;
+#else
+                        BOOLEAN Recorded = rename(NextRecord.Data, Record.Data) == 0;
+#endif
+                        if (!Recorded)
+                        {
+                            fprintf(stderr, GetText(TEXT_CANNOT_UPDATE_GLOBAL_RECORD), Record.Data);
+                        }
+                    }
+                }
+                CPStringFree(&NextRecord);
             }
         }
         else if (Exists(Destination.Data) || Exists(Record.Data))
@@ -1952,42 +2160,48 @@ STATIC INT32 InstallGlobal(CSTRING8 Identity, BOOLEAN Update)
         }
         else if (CopyGlobalExecutable(Archive, Binary, Destination.Data))
         {
-            FILE *Entry = fopen(Record.Data, "wbx");
-            if (Entry)
-            {
-                Installed = fputs(Base, Entry) != EOF;
-                Installed = fclose(Entry) == 0 && Installed;
-                if (!Installed)
-                {
-                    remove(Record.Data);
-                }
-            }
+            Installed = WriteGlobalRecord(Record.Data, Base, Id.Version);
             if (!Installed)
             {
+                fprintf(stderr, GetText(TEXT_GLOBAL_FILE_WRITE_FAILED), Record.Data, strerror(errno));
                 remove(Destination.Data);
             }
         }
     }
-    if (Locked)
-    {
-        RemoveTree(Lock.Data);
-    }
     if (Installed)
     {
         ConfirmDownload(Receipt);
-        printf(GetText(Update ? TEXT_GLOBAL_BINARY_UPDATED : TEXT_GLOBAL_BINARY_INSTALLED), Destination.Data);
+        if (Update)
+        {
+            printf("%s/%s %s -> %s\n", Id.Author, Id.Name,
+                   PreviousVersion[0] ? PreviousVersion : GetText(TEXT_GLOBAL_UNKNOWN_VERSION), Id.Version);
+        }
+        else
+        {
+            printf(GetText(TEXT_GLOBAL_BINARY_INSTALLED), Destination.Data);
+        }
     }
     else
     {
         fputs(GetText(TEXT_GLOBAL_INSTALL_FAILED), stderr);
+    }
+    Result = Installed ? CPM_SUCCESS : CPM_ERROR;
+
+Cleanup:
+    if (Locked && !RemoveTree(Lock.Data))
+    {
+        fprintf(stderr, GetText(TEXT_COULD_NOT_REMOVE), Lock.Data);
     }
     CPStringFree(&Destination);
     CPStringFree(&Lock);
     CPStringFree(&Record);
     CPStringFree(&Bin);
     CPMIniFree(&Ini);
-    fclose(Archive);
-    return Installed ? CPM_SUCCESS : CPM_ERROR;
+    if (Archive)
+    {
+        fclose(Archive);
+    }
+    return Result;
 }
 
 INT32 CPMInstallGlobal(CSTRING8 Identity)
@@ -2077,11 +2291,11 @@ INT32 CPMRemoveGlobal(CSTRING8 Identity)
     }
 
     CPM_STRING Bin = {0}, Record = {0}, Lock = {0}, Destination = {0};
-    BOOLEAN Ready = GlobalPaths(&Id, FALSE, &Bin, &Record, &Lock);
+    BOOLEAN Ready = GlobalPaths(&Id, FALSE, FALSE, &Bin, &Record, &Lock);
     BOOLEAN Locked = Ready && CreateStage(Lock.Data);
     BOOLEAN Removed = FALSE;
     CHAR8 Base[102];
-    BOOLEAN Recorded = Locked && ReadGlobalRecord(Record.Data, Base);
+    BOOLEAN Recorded = Locked && ReadGlobalRecord(Record.Data, Base, NULLPTR);
     if (Recorded && JoinPath(&Destination, Bin.Data, Base) &&
         (!Exists(Destination.Data) || unlink(Destination.Data) == 0))
     {

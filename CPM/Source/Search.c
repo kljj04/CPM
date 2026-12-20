@@ -6,6 +6,11 @@
 #include <Texts.h>
 #include <Auth.h>
 #include <Search.h>
+#ifdef _WIN32
+#include <conio.h>
+#include <windows.h>
+#include <Line.h>
+#endif
 
 STATIC USIZE ReadRows(CHAR8 *Data, USIZE Size, USIZE Count, PVOID Context, USIZE Limit)
 {
@@ -52,6 +57,78 @@ STATIC VOID PrintRows(FILE *Output, CONST CPM_SEARCH_ROW *Rows, USIZE Start, USI
     }
 }
 
+#ifdef _WIN32
+STATIC BOOLEAN PrintConsoleRows(CONST CPM_SEARCH_ROW *Rows, USIZE Count, BOOLEAN NoPager, BOOLEAN Truncated)
+{
+    CONSOLE_SCREEN_BUFFER_INFO Info;
+    DWORD InputMode;
+    BOOLEAN Paging = !NoPager && GetConsoleMode(GetStdHandle(STD_INPUT_HANDLE), &InputMode) &&
+                     GetConsoleScreenBufferInfo(GetStdHandle(STD_OUTPUT_HANDLE), &Info);
+    USIZE PageSize = Paging && Info.srWindow.Bottom > Info.srWindow.Top ?
+                     (USIZE) (Info.srWindow.Bottom - Info.srWindow.Top) : 1;
+    USIZE Remaining = PageSize;
+    BOOLEAN Color = IsColorEnabled(stdout);
+    CPM_STRING Line = {0};
+    CSTRING8 Format = GetText(TEXT_DOWNLOADS);
+    BOOLEAN Result = TRUE;
+    BOOLEAN Quit = FALSE;
+
+    for (USIZE Index = 0; Result && Index < Count; Index++)
+    {
+        if (Paging && !Remaining)
+        {
+            CSTRING8 Prompt = GetText(TEXT_WINDOWS_PAGER_PROMPT);
+            Result = CPWriteText(Prompt, strlen(Prompt));
+            if (!Result)
+            {
+                break;
+            }
+
+            wint_t Key;
+            do
+            {
+                Key = _getwch();
+                if (Key == 0 || Key == 0xE0)
+                {
+                    _getwch();
+                }
+            } while (Key != ' ' && Key != '\r' && Key != 'q' && Key != 'Q' && Key != 27 && Key != WEOF);
+
+            Result = CPWriteText("\n", 1);
+            if (Key == 'q' || Key == 'Q' || Key == 27 || Key == WEOF)
+            {
+                Quit = TRUE;
+                break;
+            }
+            Remaining = Key == '\r' ? 1 : PageSize;
+        }
+
+        CONST CPM_SEARCH_ROW *Row = &Rows[Index];
+        USIZE Capacity = (USIZE) Row->IdentityLength + Row->TypeLength + Row->DescriptionLength + Row->DownloadLength +
+                         strlen(Format) + strlen(COLOR_PKG) + strlen(ANSI_RESET);
+        Result = Result && CPStringReserve(&Line, Capacity);
+        if (Result)
+        {
+            INT32 Length = snprintf(Line.Data, Line.Capacity, Format, Color ? COLOR_PKG : "", Row->IdentityLength, Row->Identity,
+                                   Color ? ANSI_RESET : "", Row->TypeLength, Row->Type, Row->DescriptionLength, Row->Description,
+                                   Row->DownloadLength, Row->Downloads);
+            Result = Length > 0 && (USIZE) Length < Line.Capacity && CPWriteText(Line.Data, (USIZE) Length);
+        }
+        if (Paging)
+        {
+            Remaining--;
+        }
+    }
+    if (Result && Truncated && !Quit)
+    {
+        CSTRING8 Notice = GetText(TEXT_SHOWING_THE_FIRST_RESULTS_USE_A_MORE_SPECIFIC);
+        Result = CPWriteText(Notice, strlen(Notice));
+    }
+    CPStringFree(&Line);
+    return Result;
+}
+#endif
+
 STATIC VOID PrintTruncation(FILE *Output, BOOLEAN Truncated)
 {
     if (Truncated)
@@ -64,6 +141,14 @@ STATIC INT32 PrintSearch(CONST CPM_STRING *Body, BOOLEAN NoPager, BOOLEAN Catalo
 {
     if (!Body->Length)
     {
+#ifdef _WIN32
+        DWORD Mode;
+        if (GetConsoleMode(GetStdHandle(STD_OUTPUT_HANDLE), &Mode))
+        {
+            CSTRING8 Message = GetText(TEXT_NO_MATCHING_PACKAGES);
+            return CPWriteText(Message, strlen(Message)) && CPWriteText("\n", 1) ? CPM_SUCCESS : CPM_ERROR;
+        }
+#endif
         puts(GetText(TEXT_NO_MATCHING_PACKAGES));
         return CPM_SUCCESS;
     }
@@ -106,34 +191,41 @@ STATIC INT32 PrintSearch(CONST CPM_STRING *Body, BOOLEAN NoPager, BOOLEAN Catalo
         Row           = Newline + 1;
     }
 
+#ifdef _WIN32
+    DWORD Mode;
+    if (GetConsoleMode(GetStdHandle(STD_OUTPUT_HANDLE), &Mode))
+    {
+        BOOLEAN Printed = PrintConsoleRows(Rows, Count, NoPager, Truncated);
+        free(Rows);
+        return Printed ? CPM_SUCCESS : CPM_ERROR;
+    }
+#else
     FILE *Output = stdout;
     if (!NoPager && CPIsInteractive())
     {
-#ifdef _WIN32
-        Output = _popen("more", "w");
-#else
         CSTRING8 Terminal = getenv("TERM");
         if (Terminal && strcmp(Terminal, "dumb") != 0)
         {
             Output = popen(Catalog ? "less -R -S -F -X" : "less -R -S -+F", "w");
         }
-#endif
         if (!Output)
         {
             Output = stdout;
         }
     }
+#endif
+#ifdef _WIN32
+    FILE *Output = stdout;
+#endif
     PrintRows(Output, Rows, 0, Count, IsColorEnabled(stdout));
     free(Rows);
     PrintTruncation(Output, Truncated);
+#ifndef _WIN32
     if (Output != stdout)
     {
-#ifdef _WIN32
-        return _pclose(Output) == 0 ? CPM_SUCCESS : CPM_ERROR;
-#else
         return pclose(Output) == 0 ? CPM_SUCCESS : CPM_ERROR;
-#endif
     }
+#endif
     return fflush(stdout) == 0 ? CPM_SUCCESS : CPM_ERROR;
 }
 

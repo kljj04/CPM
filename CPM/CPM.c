@@ -16,6 +16,8 @@
 
 INT32 Main(INT32 ArgC, CHAR8 **ArgV)
 {
+    CPMRegisterGlobalSelf();
+
     if (ArgC == 1)
     {
         return CPMPrintHelp();

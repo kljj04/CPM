@@ -68,6 +68,7 @@ INT32 CPMResolveIdentity(CSTRING8 Identity, BOOLEAN NameOnly, CPM_PACKAGE_ID *Id
 INT32 CPMInfo(CSTRING8 Identity);
 
 INT32 CPMUpdate(CSTRING8 Identity);
+VOID CPMRegisterGlobalSelf(VOID);
 INT32 CPMInstallGlobal(CSTRING8 Identity);
 INT32 CPMUpdateGlobal(CSTRING8 Identity);
 
