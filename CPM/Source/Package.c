@@ -69,6 +69,31 @@ STATIC USIZE ReadPackageHeader(CHAR8 *Data, USIZE Size, USIZE Count, PVOID Conte
 {
     CPM_DOWNLOAD *Download = Context;
     USIZE         Length   = Size * Count;
+    CSTRING8 ReceiptKey = "X-CPM-Download-Receipt:";
+    USIZE Prefix = strlen(ReceiptKey);
+    if (Length >= Prefix && curl_strnequal(Data, ReceiptKey, Prefix))
+    {
+        USIZE Start = Prefix;
+        while (Start < Length && (Data[Start] == ' ' || Data[Start] == '\t'))
+        {
+            Start++;
+        }
+        USIZE End = Length;
+        while (End > Start && (Data[End - 1] == '\r' || Data[End - 1] == '\n'))
+        {
+            End--;
+        }
+        if (End - Start == 32)
+        {
+            CHAR8 Receipt[33] = {0};
+            memcpy(Receipt, Data + Start, 32);
+            if (strspn(Receipt, "0123456789abcdef") == 32)
+            {
+                memcpy(Download->Receipt, Receipt, sizeof(Receipt));
+            }
+        }
+        return Length;
+    }
     CSTRING8      Key      = "X-CPM-SHA256:";
     if (Length >= 13)
     {
@@ -122,8 +147,13 @@ STATIC USIZE ReadPackageHeader(CHAR8 *Data, USIZE Size, USIZE Count, PVOID Conte
     return Length;
 }
 
-STATIC FILE *DownloadRoute(CONST CPM_PACKAGE_ID *Id, BOOLEAN Versions)
+STATIC FILE *DownloadRoute(CONST CPM_PACKAGE_ID *Id, CHAR8 *Receipt)
 {
+    BOOLEAN Versions = Receipt == NULLPTR;
+    if (Receipt)
+    {
+        *Receipt = '\0';
+    }
     CSTRING8 Base = CPMRegistryURL();
 
     CPM_STRING URL = {0};
@@ -169,8 +199,18 @@ STATIC FILE *DownloadRoute(CONST CPM_PACKAGE_ID *Id, BOOLEAN Versions)
     curl_easy_setopt(Curl, CURLOPT_TIMEOUT, 120L);
     curl_easy_setopt(Curl, CURLOPT_WRITEFUNCTION, ReceivePackage);
     curl_easy_setopt(Curl, CURLOPT_WRITEDATA, &Download);
+    struct curl_slist *Headers = NULLPTR;
     if (!Versions)
     {
+        Headers = curl_slist_append(NULLPTR, "X-CPM-Count-On-Success: 1");
+        if (!Headers)
+        {
+            curl_easy_cleanup(Curl);
+            CPStringFree(&URL);
+            fclose(Download.File);
+            return NULLPTR;
+        }
+        curl_easy_setopt(Curl, CURLOPT_HTTPHEADER, Headers);
         curl_easy_setopt(Curl, CURLOPT_HEADERFUNCTION, ReadPackageHeader);
         curl_easy_setopt(Curl, CURLOPT_HEADERDATA, &Download);
     }
@@ -178,6 +218,7 @@ STATIC FILE *DownloadRoute(CONST CPM_PACKAGE_ID *Id, BOOLEAN Versions)
     LONG     HttpStatus = 0;
     curl_easy_getinfo(Curl, CURLINFO_RESPONSE_CODE, &HttpStatus);
     curl_easy_cleanup(Curl);
+    curl_slist_free_all(Headers);
     CPStringFree(&URL);
     if (Status != CURLE_OK || HttpStatus != 200 || fflush(Download.File) != 0)
     {
@@ -214,8 +255,57 @@ STATIC FILE *DownloadRoute(CONST CPM_PACKAGE_ID *Id, BOOLEAN Versions)
             return NULLPTR;
         }
     }
+    if (Receipt)
+    {
+        memcpy(Receipt, Download.Receipt, sizeof(Download.Receipt));
+    }
     rewind(Download.File);
     return Download.File;
+}
+
+STATIC USIZE DiscardDownloadResponse(CHAR8 *Data, USIZE Size, USIZE Count, PVOID Context)
+{
+    (void) Data;
+    (void) Context;
+    return Size * Count;
+}
+
+STATIC VOID ConfirmDownload(CSTRING8 Receipt)
+{
+    if (!*Receipt)
+    {
+        return;
+    }
+
+    CSTRING8 Base = CPMRegistryURL();
+    USIZE Length = strlen(Base);
+    while (Length && Base[Length - 1] == '/')
+    {
+        Length--;
+    }
+    CPM_STRING URL = {0};
+    CURL *Client = curl_easy_init();
+    LONG Status = 0;
+    if (Client && Length && CPStringInsert(&URL, 0, Base, Length) &&
+        CPStringAppend(&URL, "/api/cli/download-complete/") && CPStringAppend(&URL, Receipt))
+    {
+        curl_easy_setopt(Client, CURLOPT_URL, URL.Data);
+        curl_easy_setopt(Client, CURLOPT_PROTOCOLS_STR, "http,https");
+        curl_easy_setopt(Client, CURLOPT_POSTFIELDS, "");
+        curl_easy_setopt(Client, CURLOPT_CONNECTTIMEOUT, 3L);
+        curl_easy_setopt(Client, CURLOPT_TIMEOUT, 5L);
+        curl_easy_setopt(Client, CURLOPT_WRITEFUNCTION, DiscardDownloadResponse);
+        if (curl_easy_perform(Client) == CURLE_OK)
+        {
+            curl_easy_getinfo(Client, CURLINFO_RESPONSE_CODE, &Status);
+        }
+    }
+    curl_easy_cleanup(Client);
+    CPStringFree(&URL);
+    if (Status != 204)
+    {
+        fputs(GetText(TEXT_COULD_NOT_CONFIRM_DOWNLOAD), stderr);
+    }
 }
 
 STATIC BOOLEAN ReservedName(CSTRING8 Start, USIZE Length)
@@ -676,7 +766,7 @@ STATIC BOOLEAN ChooseVersion(CPM_PACKAGE_PLAN *Plan, CPM_PACKAGE_NODE *Node, BOO
 
     CHAR8 Versions[CPM_MAX_VERSIONS][101];
     USIZE Count = 0;
-    FILE *List  = DownloadRoute(&Node->Id, TRUE);
+    FILE *List  = DownloadRoute(&Node->Id, NULLPTR);
     if (List)
     {
         CHAR8 Line[128];
@@ -970,7 +1060,7 @@ STATIC BOOLEAN ResolvePlan(CPM_PACKAGE_PLAN *Plan, CONST CPM_PACKAGE_ID *Request
             }
 
             strcpy(Next->Id.Version, Next->Preferred);
-            Next->File     = DownloadRoute(&Next->Id, FALSE);
+            Next->File     = DownloadRoute(&Next->Id, Next->Receipt);
             CPM_INI Ini    = {0};
             BOOLEAN Result = Next->File && ReadManifest(Next->File, &Ini) && ReadDependencies(Plan, &Ini, NULLPTR, Next);
             CPMIniFree(&Ini);
@@ -1070,6 +1160,8 @@ STATIC BOOLEAN StagePackage(CPM_PACKAGE_NODE *Node, BOOLEAN *ProjectOnly)
     if (Result)
     {
         Node->Staged = TRUE;
+        puts(GetText(TEXT_EXTRACTING_PACKAGE));
+        fflush(stdout);
         Result       = ExtractPackage(Node->File, Node->Stage, &Filter);
     }
     CPMConfigFree(&Filter);
@@ -1268,6 +1360,14 @@ STATIC INT32 InstallPackages(CONST CPM_PACKAGE_ID *Requested, BOOLEAN CheckBuild
         CPStringFree(&BuildBackup);
         if (FinishPlan(Plan, TRUE) && KeptConfig)
         {
+            for (USIZE Index = 0; Index < Plan->Count; Index++)
+            {
+                CONST CPM_PACKAGE_NODE *Node = &Plan->Nodes[Index];
+                if (Node->Active && !Node->Skip)
+                {
+                    ConfirmDownload(Node->Receipt);
+                }
+            }
             puts(GetText(TEXT_INSTALLED_PACKAGES_IN_CPM_PACKAGES));
             UpdatePackageLock();
             CPMPrintAvailableHeaders();
@@ -1290,7 +1390,8 @@ STATIC INT32 ClonePackage(CONST CPM_PACKAGE_ID *Id)
         fprintf(stderr, GetText(TEXT_DESTINATION_ALREADY_EXISTS), Id->Name);
         return CPM_ERROR;
     }
-    FILE *File = DownloadRoute(Id, FALSE);
+    CHAR8 Receipt[33];
+    FILE *File = DownloadRoute(Id, Receipt);
     if (!File)
     {
         return CPM_ERROR;
@@ -1313,6 +1414,7 @@ STATIC INT32 ClonePackage(CONST CPM_PACKAGE_ID *Id)
         fputs(GetText(TEXT_PACKAGE_COULD_NOT_BE_UNPACKED), stderr);
         return CPM_ERROR;
     }
+    ConfirmDownload(Receipt);
     printf(GetText(TEXT_CLONED_INTO), Id->Name);
     return CPM_SUCCESS;
 }

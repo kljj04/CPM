@@ -25,6 +25,7 @@ typedef struct
     FILE   *File;
     USIZE   Length;
     CHAR8   Expected[65];
+    CHAR8   Receipt[33];
     BOOLEAN HasExpected;
     BOOLEAN InvalidHash;
 } CPM_DOWNLOAD;
@@ -39,6 +40,7 @@ typedef struct
     CHAR8          Stage[384];
     CHAR8          Backup[384];
     CHAR8          Previous[384];
+    CHAR8          Receipt[33];
     FILE          *File;
     BOOLEAN        Active;
     BOOLEAN        ConflictingExact;
