@@ -220,6 +220,66 @@ STATIC BOOLEAN AddEntry(struct archive *Writer, CPM_PACK *Pack, CSTRING8 Path, P
     return Result && archive_write_finish_entry(Writer) == ARCHIVE_OK;
 }
 
+STATIC BOOLEAN LoadIgnorePatterns(struct archive *Matcher)
+{
+    struct stat Info;
+    PACK_FILE_TYPE Type = PackType(".cpmignore", &Info);
+    if (Type == PACK_MISSING)
+    {
+        return TRUE;
+    }
+    if (Type != PACK_FILE)
+    {
+        return FALSE;
+    }
+    FILE *File = fopen(".cpmignore", "rb");
+    if (!File)
+    {
+        return FALSE;
+    }
+
+    BOOLEAN Result = TRUE;
+    CHAR8 Line[4096];
+    while (Result && fgets(Line, sizeof(Line), File))
+    {
+        USIZE Length = strlen(Line);
+        if (Length == sizeof(Line) - 1 && Line[Length - 1] != '\n')
+        {
+            Result = FALSE;
+            break;
+        }
+        while (Length && strchr(" \t\r\n", Line[Length - 1]))
+        {
+            Line[--Length] = '\0';
+        }
+        CSTRING8 Pattern = Line + strspn(Line, " \t");
+        if (*Pattern && *Pattern != '#')
+        {
+            Result = archive_match_exclude_pattern(Matcher, Pattern) == ARCHIVE_OK;
+        }
+    }
+    Result = Result && !ferror(File);
+    return fclose(File) == 0 && Result;
+}
+
+STATIC INT32 IgnorePackagePath(struct archive *Matcher, CSTRING8 Path, PACK_FILE_TYPE Type)
+{
+    if (strcmp(Path, "CPM.cfg") == 0)
+    {
+        return 0;
+    }
+    struct archive_entry *Entry = archive_entry_new();
+    if (!Entry)
+    {
+        return -1;
+    }
+    archive_entry_set_pathname(Entry, Path);
+    archive_entry_set_filetype(Entry, Type == PACK_DIRECTORY ? AE_IFDIR : AE_IFREG);
+    INT32 Excluded = archive_match_path_excluded(Matcher, Entry);
+    archive_entry_free(Entry);
+    return Excluded;
+}
+
 STATIC BOOLEAN WalkProject(struct archive *Writer, CPM_PACK *Pack, CSTRING8 Root, USIZE Depth)
 {
     if (Depth == 64)
@@ -248,7 +308,9 @@ STATIC BOOLEAN WalkProject(struct archive *Writer, CPM_PACK *Pack, CSTRING8 Root
         {
             struct stat    Info;
             PACK_FILE_TYPE Type = PackType(Path.Data, &Info);
-            if ((Type == PACK_FILE || Type == PACK_DIRECTORY) && (!Pack->Module || strcmp(Path.Data, "CPM.cfg") == 0 || strcmp(Path.Data, "README") == 0 || strcmp(Path.Data, "README.md") == 0 || SelectPath(Path.Data, &Pack->Config->Includes, Type == PACK_DIRECTORY) || SelectPath(Path.Data, &Pack->Config->Sources, Type == PACK_DIRECTORY) || SelectPath(Path.Data, &Pack->Config->Files, Type == PACK_DIRECTORY)))
+            INT32 Excluded = Type == PACK_FILE || Type == PACK_DIRECTORY ? IgnorePackagePath(Pack->Ignore, Path.Data, Type) : 1;
+            Result = Excluded >= 0;
+            if (Excluded == 0 && (!Pack->Module || strcmp(Path.Data, "CPM.cfg") == 0 || strcmp(Path.Data, "README") == 0 || strcmp(Path.Data, "README.md") == 0 || SelectPath(Path.Data, &Pack->Config->Includes, Type == PACK_DIRECTORY) || SelectPath(Path.Data, &Pack->Config->Sources, Type == PACK_DIRECTORY) || SelectPath(Path.Data, &Pack->Config->Files, Type == PACK_DIRECTORY)))
             {
                 Result = ValidComponent(Name, strlen(Name)) && AddEntry(Writer, Pack, Path.Data, Type, &Info);
                 if (Result && Type == PACK_DIRECTORY)
@@ -270,8 +332,20 @@ STATIC BOOLEAN WalkProject(struct archive *Writer, CPM_PACK *Pack, CSTRING8 Root
 BOOLEAN CPMCreateArchive(CSTRING8 Destination, CONST CPM_CONFIG *Config)
 {
     CPM_PACK Pack = {.Config = Config, .Module = strcmp(Config->Type.Data, "Module") == 0};
+    Pack.Ignore = archive_match_new();
+    if (!Pack.Ignore)
+    {
+        return FALSE;
+    }
+    if (!LoadIgnorePatterns(Pack.Ignore))
+    {
+        fputs(GetText(TEXT_CANNOT_READ_CPM_IGNORE), stderr);
+        archive_match_free(Pack.Ignore);
+        return FALSE;
+    }
     if (!WalkProject(NULLPTR, &Pack, "", 0))
     {
+        archive_match_free(Pack.Ignore);
         return FALSE;
     }
 
@@ -279,6 +353,7 @@ BOOLEAN CPMCreateArchive(CSTRING8 Destination, CONST CPM_CONFIG *Config)
     if (!File)
     {
         perror(Destination);
+        archive_match_free(Pack.Ignore);
         return FALSE;
     }
 
@@ -304,6 +379,7 @@ BOOLEAN CPMCreateArchive(CSTRING8 Destination, CONST CPM_CONFIG *Config)
         }
         Result = archive_write_free(Writer) == ARCHIVE_OK && Result;
     }
+    archive_match_free(Pack.Ignore);
     Result = fclose(File) == 0 && Result && Pack.Compressed && !Pack.TooLarge;
     CPProgressFinish(&Progress, Result);
     if (!Result)

@@ -17,7 +17,7 @@ cpm info kljj04/cJSON
 cpm install kljj04/cJSON/1.0.0
 ```
 
-A package reference uses `nickname/name/version` and preserves the case of the registered nickname and package name. Pass only `nickname/name` to `cpm info` to see the latest package description and all available versions.
+A package reference uses `nickname/name/version` and preserves the case of the registered nickname and package name. Use `cpm install nickname/name` to install the latest published version. Pass only `nickname/name` to `cpm info` to see the latest package description and all available versions.
 
 - `cpm list packages [--no-pager]` lists public packages.
 - `cpm install` restores dependencies already declared in `CPM.cfg`. CPM records installed versions in the local `.cpm/cpm.lock` file and prefers recorded versions that still satisfy the current requirements.
@@ -41,6 +41,8 @@ For Make, header output contains `-I` flags. Source output contains source file 
 ## Publish a package
 
 Create an account on the [CPM Registry](https://cpm.kljj04.me/register), then run `cpm auth login` and `cpm publish` from your project directory. Choose **Module** for source dependencies, **Project** for a complete project that users clone, or **Both** to support both operations. For modules, declare the include directories or header files, the source paths, and any extra files. Include a root `README.md` to document the package on the registry website.
+
+Add a root `.cpmignore` to exclude files from the publish archive. Use one path or wildcard pattern per line, such as `tests`, `scratch/notes.txt`, or `*.tmp`. Blank lines and lines beginning with `#` are ignored. Keep the package manifest in the archive.
 
 Each published version can only be used once. To publish an update, change `Version` in `CPM.cfg`.
 

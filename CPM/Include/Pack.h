@@ -13,6 +13,7 @@
 typedef struct
 {
     FILE             *File;
+    struct archive   *Ignore;
     USIZE             Compressed;
     UINT64            Uncompressed;
     USIZE             Count;

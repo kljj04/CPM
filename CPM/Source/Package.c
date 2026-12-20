@@ -147,6 +147,17 @@ STATIC USIZE ReadPackageHeader(CHAR8 *Data, USIZE Size, USIZE Count, PVOID Conte
     return Length;
 }
 
+STATIC INT32 DownloadProgress(PVOID Context, curl_off_t Total, curl_off_t Received, curl_off_t UploadTotal, curl_off_t Uploaded)
+{
+    (void) UploadTotal;
+    (void) Uploaded;
+    if (Total > 0 && Received >= 0)
+    {
+        CPProgressUpdate(Context, (UINT64) Received, (UINT64) Total);
+    }
+    return 0;
+}
+
 STATIC FILE *DownloadRoute(CONST CPM_PACKAGE_ID *Id, CHAR8 *Receipt)
 {
     BOOLEAN Versions = Receipt == NULLPTR;
@@ -199,6 +210,7 @@ STATIC FILE *DownloadRoute(CONST CPM_PACKAGE_ID *Id, CHAR8 *Receipt)
     curl_easy_setopt(Curl, CURLOPT_TIMEOUT, 120L);
     curl_easy_setopt(Curl, CURLOPT_WRITEFUNCTION, ReceivePackage);
     curl_easy_setopt(Curl, CURLOPT_WRITEDATA, &Download);
+    CPM_PROGRESS Progress;
     struct curl_slist *Headers = NULLPTR;
     if (!Versions)
     {
@@ -213,6 +225,10 @@ STATIC FILE *DownloadRoute(CONST CPM_PACKAGE_ID *Id, CHAR8 *Receipt)
         curl_easy_setopt(Curl, CURLOPT_HTTPHEADER, Headers);
         curl_easy_setopt(Curl, CURLOPT_HEADERFUNCTION, ReadPackageHeader);
         curl_easy_setopt(Curl, CURLOPT_HEADERDATA, &Download);
+        CPProgressStart(&Progress, GetText(TEXT_DOWNLOADING_PACKAGE));
+        curl_easy_setopt(Curl, CURLOPT_NOPROGRESS, 0L);
+        curl_easy_setopt(Curl, CURLOPT_XFERINFOFUNCTION, DownloadProgress);
+        curl_easy_setopt(Curl, CURLOPT_XFERINFODATA, &Progress);
     }
     CURLcode Status     = curl_easy_perform(Curl);
     LONG     HttpStatus = 0;
@@ -220,7 +236,12 @@ STATIC FILE *DownloadRoute(CONST CPM_PACKAGE_ID *Id, CHAR8 *Receipt)
     curl_easy_cleanup(Curl);
     curl_slist_free_all(Headers);
     CPStringFree(&URL);
-    if (Status != CURLE_OK || HttpStatus != 200 || fflush(Download.File) != 0)
+    BOOLEAN Received = Status == CURLE_OK && HttpStatus == 200 && fflush(Download.File) == 0;
+    if (!Versions)
+    {
+        CPProgressFinish(&Progress, Received);
+    }
+    if (!Received)
     {
         fprintf(stderr, GetText(TEXT_DOWNLOAD_FAILED_FOR_HTTP), Id->Author, Id->Name, Id->Version, HttpStatus, curl_easy_strerror(Status));
         fclose(Download.File);
@@ -397,7 +418,17 @@ STATIC BOOLEAN JoinPath(CPM_STRING *Path, CSTRING8 Root, CSTRING8 Name)
 
 STATIC BOOLEAN ExtractPackage(FILE *File, CSTRING8 Root, CONST CPM_CONFIG *Filter)
 {
-    rewind(File);
+    if (fseek(File, 0, SEEK_END) != 0)
+    {
+        return FALSE;
+    }
+    LONG Compressed = ftell(File);
+    if (Compressed < 0 || fseek(File, 0, SEEK_SET) != 0)
+    {
+        return FALSE;
+    }
+    CPM_PROGRESS Progress;
+    CPProgressStart(&Progress, GetText(TEXT_EXTRACTING_PACKAGE));
     struct archive *Reader = archive_read_new();
     struct archive *Writer = archive_write_disk_new();
     BOOLEAN         Result = Reader && Writer;
@@ -411,6 +442,11 @@ STATIC BOOLEAN ExtractPackage(FILE *File, CSTRING8 Root, CONST CPM_CONFIG *Filte
     INT32                 Status = ARCHIVE_FATAL;
     while (Result && (Status = archive_read_next_header(Reader, &Entry)) == ARCHIVE_OK)
     {
+        la_int64_t Read = archive_filter_bytes(Reader, -1);
+        if (Read > 0)
+        {
+            CPProgressUpdate(&Progress, (UINT64) Read, (UINT64) Compressed);
+        }
         CSTRING8 Name = archive_entry_pathname(Entry);
         INT32    Type = archive_entry_filetype(Entry);
         INT64    Size = archive_entry_size(Entry);
@@ -451,6 +487,11 @@ STATIC BOOLEAN ExtractPackage(FILE *File, CSTRING8 Root, CONST CPM_CONFIG *Filte
                 break;
             }
             Result = DataStatus == ARCHIVE_OK && archive_write_data_block(Writer, Data, Length, Offset) == ARCHIVE_OK;
+            Read = archive_filter_bytes(Reader, -1);
+            if (Read > 0)
+            {
+                CPProgressUpdate(&Progress, (UINT64) Read, (UINT64) Compressed);
+            }
         }
         Result = Result && archive_write_finish_entry(Writer) == ARCHIVE_OK;
         CPStringFree(&Target);
@@ -464,6 +505,7 @@ STATIC BOOLEAN ExtractPackage(FILE *File, CSTRING8 Root, CONST CPM_CONFIG *Filte
     {
         archive_read_free(Reader);
     }
+    CPProgressFinish(&Progress, Result);
     return Result;
 }
 
@@ -1160,8 +1202,6 @@ STATIC BOOLEAN StagePackage(CPM_PACKAGE_NODE *Node, BOOLEAN *ProjectOnly)
     if (Result)
     {
         Node->Staged = TRUE;
-        puts(GetText(TEXT_EXTRACTING_PACKAGE));
-        fflush(stdout);
         Result       = ExtractPackage(Node->File, Node->Stage, &Filter);
     }
     CPMConfigFree(&Filter);
@@ -1560,6 +1600,39 @@ INT32 CPMInfo(CSTRING8 Identity)
     return Valid ? CPM_SUCCESS : CPM_ERROR;
 }
 
+STATIC INT32 ResolveLatestInstall(CSTRING8 Identity, CPM_PACKAGE_ID *Id)
+{
+    CSTRING8 Plain = *Identity == '@' ? Identity + 1 : Identity;
+    CHAR8 Exact[310];
+    INT32 Length = snprintf(Exact, sizeof(Exact), "%s/0.0.0", Plain);
+    CPM_PACKAGE_ID Parsed = {0};
+    if (Length <= 0 || (USIZE) Length >= sizeof(Exact) || !ReadIdentity(Exact, &Parsed))
+    {
+        fputs(GetText(TEXT_USAGE_CPM_INSTALL_IDENTITY), stderr);
+        return CPM_USAGE;
+    }
+    FILE *Output = tmpfile();
+    if (!Output)
+    {
+        return CPM_ERROR;
+    }
+    CHAR8 Line[512];
+    BOOLEAN Result = ReadRegistryText("/api/cli/package/", Plain, Output) && fgets(Line, sizeof(Line), Output);
+    fclose(Output);
+    CHAR8 *Separator = Result ? strchr(Line, '\t') : NULLPTR;
+    if (!Separator || !ValidName(Line, (USIZE) (Separator - Line)))
+    {
+        return CPM_ERROR;
+    }
+    *Separator = '\0';
+    Length = snprintf(Exact, sizeof(Exact), "%s/%s", Plain, Line);
+    if (Length <= 0 || (USIZE) Length >= sizeof(Exact))
+    {
+        return CPM_ERROR;
+    }
+    return CPMResolveIdentity(Exact, FALSE, Id);
+}
+
 INT32 CPMPackage(CSTRING8 Identity, BOOLEAN Clone, BOOLEAN CheckBuild)
 {
     if (!Identity && !Clone)
@@ -1567,7 +1640,9 @@ INT32 CPMPackage(CSTRING8 Identity, BOOLEAN Clone, BOOLEAN CheckBuild)
         return InstallPackages(NULLPTR, CheckBuild);
     }
     CPM_PACKAGE_ID Id = {0};
-    INT32 Status = CPMResolveIdentity(Identity, FALSE, &Id);
+    CSTRING8 Separator = Identity ? strchr(Identity, '/') : NULLPTR;
+    BOOLEAN Latest = !Clone && Separator && !strchr(Separator + 1, '/');
+    INT32 Status = Latest ? ResolveLatestInstall(Identity, &Id) : CPMResolveIdentity(Identity, FALSE, &Id);
     if (Status != CPM_SUCCESS)
     {
         return Status;
