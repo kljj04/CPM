@@ -28,14 +28,15 @@ A package reference uses `nickname/name/version` and preserves the case of the r
 
 ## Install a command globally
 
-A Project or Both package can declare a relative executable path:
+When you run `cpm publish` for a Project or Both package, CPM asks for the Windows and Linux executable paths separately. Use paths relative to the project root. Press Enter to keep the current value, or enter `-` to skip or clear a platform.
 
 ```ini
 [Install]
-Binary = Build/Binaries/my-tool
+WindowsBinary = Build/Binaries/my-tool.exe
+LinuxBinary = Build/Binaries/my-tool
 ```
 
-Run `cpm install -g nickname/name` to build and install the executable for the current user. On Linux, CPM copies it to `~/.local/bin`; on Windows, it uses `%USERPROFILE%\.cpm\bin` and expects an `.exe`. The destination directory must be on your `PATH` to invoke the command from any directory. CPM runs the package's configured build command and refuses to overwrite an existing executable.
+Build the executables before publishing. CPM includes the declared files in the archive, even under `Build/`. Run `cpm install -g nickname/name` to install the packaged executable for the current user. On Linux, CPM copies it to `~/.local/bin`; on Windows, it uses `%USERPROFILE%\.cpm\bin` and expects an `.exe`. The destination directory must be on your `PATH` to invoke the command from any directory. CPM refuses to overwrite an existing executable. Use `cpm update -g` to update all globally installed executables, or `cpm update -g nickname/name` for one package. Use `cpm remove -g nickname/name` to remove a tracked global installation.
 
 
 ## Build integration

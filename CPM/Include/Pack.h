@@ -19,6 +19,8 @@ typedef struct
     USIZE             Count;
     CONST CPM_CONFIG *Config;
     BOOLEAN           Module;
+    CSTRING8          WindowsBinary;
+    CSTRING8          LinuxBinary;
     BOOLEAN           TooLarge;
     CPM_PROGRESS     *Progress;
     UINT64            Total;
@@ -26,4 +28,5 @@ typedef struct
 } CPM_PACK;
 
 BOOLEAN CPMPackPath(CPM_STRING *Path);
+BOOLEAN CPMPackBinaryPath(CPM_STRING *Path);
 BOOLEAN CPMCreateArchive(CSTRING8 Destination, CONST CPM_CONFIG *Config);

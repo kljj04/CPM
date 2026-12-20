@@ -53,6 +53,14 @@ INT32 Main(INT32 ArgC, CHAR8 **ArgV)
 
     if (strcmp(ArgV[1], "update") == 0)
     {
+        if (ArgC >= 3 && strcmp(ArgV[2], "-g") == 0 && ArgC <= 4)
+        {
+            return CPMUpdateGlobal(ArgC == 4 ? ArgV[3] : NULLPTR);
+        }
+        if (ArgC == 4 && strcmp(ArgV[3], "-g") == 0)
+        {
+            return CPMUpdateGlobal(ArgV[2]);
+        }
         if (ArgC <= 3)
         {
             return CPMUpdate(ArgC == 3 ? ArgV[2] : NULLPTR);
@@ -61,14 +69,17 @@ INT32 Main(INT32 ArgC, CHAR8 **ArgV)
         return CPM_USAGE;
     }
 
-    if (strcmp(ArgV[1], "install") == 0 && ArgC >= 3 &&
-        (strcmp(ArgV[2], "-g") == 0 || (ArgC == 4 && strcmp(ArgV[3], "-g") == 0)))
+    BOOLEAN Install = strcmp(ArgV[1], "install") == 0;
+    BOOLEAN Remove = strcmp(ArgV[1], "remove") == 0;
+    if ((Install || Remove) && ArgC >= 3 &&
+        (strcmp(ArgV[2], "-g") == 0 || (ArgC >= 4 && strcmp(ArgV[3], "-g") == 0)))
     {
         if (ArgC == 4)
         {
-            return CPMInstallGlobal(strcmp(ArgV[2], "-g") == 0 ? ArgV[3] : ArgV[2]);
+            CSTRING8 Identity = strcmp(ArgV[2], "-g") == 0 ? ArgV[3] : ArgV[2];
+            return Install ? CPMInstallGlobal(Identity) : CPMRemoveGlobal(Identity);
         }
-        fputs(GetText(TEXT_USAGE_CPM_GLOBAL_INSTALL), stderr);
+        fputs(GetText(Install ? TEXT_USAGE_CPM_GLOBAL_INSTALL : TEXT_USAGE_CPM_GLOBAL_REMOVE), stderr);
         return CPM_USAGE;
     }
 

@@ -1,0 +1,7 @@
+.clang-format
+.gitignore
+.idea
+Build
+Logs
+CPM_PACKAGES
+.cpm

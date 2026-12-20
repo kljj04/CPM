@@ -6,6 +6,7 @@
 #include <Texts.h>
 #include <Config.h>
 #include <Publish.h>
+#include <Package.h>
 #include <Auth.h>
 #include <Pack.h>
 
@@ -182,6 +183,42 @@ STATIC BOOLEAN ReadPaths(CONST CPM_INI *Ini, CSTRING8 Key, CPM_STRING *Input, CP
     return TRUE;
 }
 
+STATIC BOOLEAN ReadInstallBinary(CONST CPM_INI *Ini, CSTRING8 Key, BOOLEAN Windows, CPM_STRING *Result)
+{
+    CSTRING8 Initial = CPMIniGet(Ini, "Install", Key);
+    CSTRING8 Legacy = CPMIniGet(Ini, "Install", "Binary");
+    if (!Initial && CPMValidInstallBinary(Legacy, Windows))
+    {
+        Initial = Legacy;
+    }
+    fputs(GetText(Windows ? TEXT_WINDOWS_INSTALL_BINARY : TEXT_LINUX_INSTALL_BINARY), stdout);
+    if (!CPReadLineWithInitial(Result, Initial))
+    {
+        return FALSE;
+    }
+    if (!Result->Length || strcmp(Result->Data, "-") == 0)
+    {
+        CPStringFree(Result);
+        return TRUE;
+    }
+    if (Windows)
+    {
+        for (USIZE Index = 0; Index < Result->Length; Index++)
+        {
+            if (Result->Data[Index] == '\\')
+            {
+                Result->Data[Index] = '/';
+            }
+        }
+    }
+    if (!CPMValidInstallBinary(Result->Data, Windows) || !CPMPackBinaryPath(Result))
+    {
+        fprintf(stderr, GetText(TEXT_INVALID_INSTALL_BINARY), Result->Data);
+        return FALSE;
+    }
+    return TRUE;
+}
+
 STATIC BOOLEAN WritePaths(FILE *File, CSTRING8 Key, CONST CPM_PATH_LIST *Paths)
 {
     if (fprintf(File, "%s =", Key) < 0)
@@ -213,10 +250,12 @@ STATIC BOOLEAN IsPathsKey(CSTRING8 Line)
     return (Length == 7 && memcmp(Line, "Sources", 7) == 0) || (Length == 8 && memcmp(Line, "Includes", 8) == 0) || (Length == 5 && memcmp(Line, "Files", 5) == 0);
 }
 
-STATIC BOOLEAN RewritePaths(FILE *Source, FILE *Output, CONST CPM_PATH_LIST *Includes, CONST CPM_PATH_LIST *Sources, CONST CPM_PATH_LIST *Files)
+STATIC BOOLEAN RewritePublishConfig(FILE *Source, FILE *Output, CONST CPM_PATH_LIST *Includes, CONST CPM_PATH_LIST *Sources, CONST CPM_PATH_LIST *Files, CONST CPM_STRING *Windows, CONST CPM_STRING *Linux)
 {
     CPM_STRING Line             = {0};
     BOOLEAN    InPaths          = FALSE;
+    BOOLEAN    InInstall        = FALSE;
+    BOOLEAN    InstallWritten   = FALSE;
     BOOLEAN    Written          = FALSE;
     BOOLEAN    EndedWithNewline = TRUE;
     BOOLEAN    Result           = TRUE;
@@ -240,17 +279,35 @@ STATIC BOOLEAN RewritePaths(FILE *Source, FILE *Output, CONST CPM_PATH_LIST *Inc
             CSTRING8 Name = Text + 1;
             Name += strspn(Name, " \t");
             InPaths = End && End >= Name && End - Name >= 5 && memcmp(Name, "Paths", 5) == 0 && Name + 5 + strspn(Name + 5, " \t") == End;
+            InInstall = End && End >= Name && End - Name >= 7 && memcmp(Name, "Install", 7) == 0 &&
+                        Name + 7 + strspn(Name + 7, " \t") == End;
         }
 
-        if (!(InPaths && IsPathsKey(Text)))
+        CSTRING8 Equal = strchr(Text, '=');
+        USIZE KeyLength = Equal ? (USIZE) (Equal - Text) : 0;
+        while (KeyLength && (Text[KeyLength - 1] == ' ' || Text[KeyLength - 1] == '\t'))
+        {
+            KeyLength--;
+        }
+        BOOLEAN BinaryKey = (KeyLength == 13 && memcmp(Text, "WindowsBinary", 13) == 0) ||
+                            (KeyLength == 11 && memcmp(Text, "LinuxBinary", 11) == 0);
+        if (!(Includes && InPaths && IsPathsKey(Text)) && !(Windows && InInstall && BinaryKey))
         {
             Result           = fwrite(Line.Data, 1, Line.Length, Output) == Line.Length;
             EndedWithNewline = Line.Length && Line.Data[Line.Length - 1] == '\n';
         }
-        if (Result && InPaths && *Text == '[' && !Written)
+        if (Result && Includes && InPaths && *Text == '[' && !Written)
         {
             Result           = (EndedWithNewline || fputc('\n', Output) != EOF) && WritePaths(Output, "Includes", Includes) && WritePaths(Output, "Sources", Sources) && WritePaths(Output, "Files", Files);
             Written          = TRUE;
+            EndedWithNewline = TRUE;
+        }
+        if (Result && Windows && InInstall && *Text == '[' && !InstallWritten)
+        {
+            Result = (EndedWithNewline || fputc('\n', Output) != EOF) &&
+                     fprintf(Output, "WindowsBinary = %s\nLinuxBinary = %s\n",
+                             Windows->Data ? Windows->Data : "", Linux->Data ? Linux->Data : "") >= 0;
+            InstallWritten = TRUE;
             EndedWithNewline = TRUE;
         }
         Line.Length  = 0;
@@ -258,15 +315,20 @@ STATIC BOOLEAN RewritePaths(FILE *Source, FILE *Output, CONST CPM_PATH_LIST *Inc
     }
 
     Result = Result && !ferror(Source);
-    if (Result && !Written)
+    if (Result && Includes && !Written)
     {
         Result = (EndedWithNewline || fputc('\n', Output) != EOF) && fputs("\n[Paths]\n", Output) != EOF && WritePaths(Output, "Includes", Includes) && WritePaths(Output, "Sources", Sources) && WritePaths(Output, "Files", Files);
+    }
+    if (Result && Windows && !InstallWritten && (Windows->Length || Linux->Length))
+    {
+        Result = fprintf(Output, "\n[Install]\nWindowsBinary = %s\nLinuxBinary = %s\n",
+                         Windows->Data ? Windows->Data : "", Linux->Data ? Linux->Data : "") >= 0;
     }
     CPStringFree(&Line);
     return Result;
 }
 
-STATIC BOOLEAN SavePaths(CONST CPM_PATH_LIST *Includes, CONST CPM_PATH_LIST *Sources, CONST CPM_PATH_LIST *Files)
+STATIC BOOLEAN SavePublishConfig(CONST CPM_PATH_LIST *Includes, CONST CPM_PATH_LIST *Sources, CONST CPM_PATH_LIST *Files, CONST CPM_STRING *Windows, CONST CPM_STRING *Linux)
 {
     CSTRING8 Path      = "CPM.cfg";
     CSTRING8 Temporary = "CPM.cfg.publish.tmp";
@@ -282,7 +344,7 @@ STATIC BOOLEAN SavePaths(CONST CPM_PATH_LIST *Includes, CONST CPM_PATH_LIST *Sou
         return FALSE;
     }
 
-    BOOLEAN Result = RewritePaths(Source, Output, Includes, Sources, Files);
+    BOOLEAN Result = RewritePublishConfig(Source, Output, Includes, Sources, Files, Windows, Linux);
     fclose(Source);
     if (fclose(Output) != 0)
     {
@@ -317,6 +379,7 @@ INT32 CPMPublish(VOID)
     BOOLEAN    Loaded     = CPMConfigLoad(&Existing, "CPM.cfg");
     BOOLEAN    Available  = Loaded && CheckPublishedVersion(&Existing) == VERSION_CHECK_AVAILABLE;
     BOOLEAN    NeedsPaths = Loaded && strcmp(Existing.Type.Data, "Project") != 0;
+    BOOLEAN    AskBinary = Loaded && strcmp(Existing.Type.Data, "Module") != 0;
     if (!Loaded)
     {
         fputs(GetText(TEXT_CANNOT_LOAD_CPM_CFG), stderr);
@@ -331,18 +394,27 @@ INT32 CPMPublish(VOID)
     CPM_STRING    Input    = {0};
     CPM_PATH_LIST Includes = {0}, Sources = {0}, Files = {0};
 
+    CPM_STRING Windows = {0}, Linux = {0};
     BOOLEAN Result = TRUE;
     if (NeedsPaths)
     {
         puts(GetText(TEXT_ENTER_COMMA_SEPARATED_PROJECT_PATHS_EDIT_THE_CURRENT));
         Result = ReadPaths(&Ini, "Includes", &Input, &Includes) && ReadPaths(&Ini, "Sources", &Input, &Sources) && ReadPaths(&Ini, "Files", &Input, &Files);
-        if (Result && !SavePaths(&Includes, &Sources, &Files))
-        {
-            fputs(GetText(TEXT_CANNOT_UPDATE_CPM_CFG), stderr);
-            Result = FALSE;
-        }
     }
-
+    if (Result && AskBinary)
+    {
+        puts(GetText(TEXT_PUBLISH_INSTALL_BINARY_GUIDE));
+        Result = ReadInstallBinary(&Ini, "WindowsBinary", TRUE, &Windows) &&
+                 ReadInstallBinary(&Ini, "LinuxBinary", FALSE, &Linux);
+    }
+    if (Result && (NeedsPaths || AskBinary) &&
+        !SavePublishConfig(NeedsPaths ? &Includes : NULLPTR, &Sources, &Files, AskBinary ? &Windows : NULLPTR, &Linux))
+    {
+        fputs(GetText(TEXT_CANNOT_UPDATE_CPM_CFG), stderr);
+        Result = FALSE;
+    }
+    CPStringFree(&Windows);
+    CPStringFree(&Linux);
     CPMPathsFree(&Files);
     CPMPathsFree(&Sources);
     CPMPathsFree(&Includes);

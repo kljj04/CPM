@@ -18,7 +18,7 @@ INT32 CPMPrintHelp(VOID)
     fputs(GetText(TEXT_AUTH_REGISTER_LOG_IN_LOG_OUT_OR_CHECK), stdout);
     fputs(GetText(TEXT_LIST_LIST_INSTALLED_HEADERS_OR_SOURCES), stdout);
     fputs(GetText(TEXT_INFO_DISPLAY_PACKAGE_DETAILS), stdout);
-    fputs(GetText(TEXT_HELP_UPDATE_AND_GLOBAL), stdout);
+    fputs(GetText(TEXT_HELP_UPDATE), stdout);
     fputs(GetText(TEXT_PUBLISH_PACK_AND_UPLOAD_THE_CURRENT_PROJECT), stdout);
     fputs(GetText(TEXT_UNPUBLISH_REMOVE_A_PUBLISHED_PACKAGE), stdout);
     fputs(GetText(TEXT_INSTALL_INSTALL_A_MODULE_OR_RESTORE_DECLARED_DEPENDENCIES), stdout);
@@ -30,6 +30,8 @@ INT32 CPMPrintHelp(VOID)
     fputs(GetText(TEXT_FLAGS), stdout);
     fputs(GetText(TEXT_H_HELP_SHOW_THIS_HELP_MESSAGE), stdout);
     fputs(GetText(TEXT_V_VERSION_SHOW_THE_VERSION_OF_CPM), stdout);
+
+    fputs(GetText(TEXT_HELP_PACKAGE_FLAGS), stdout);
 
     return CPM_SUCCESS;
 }

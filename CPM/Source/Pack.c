@@ -84,7 +84,7 @@ STATIC BOOLEAN ValidComponent(CSTRING8 Text, USIZE Length)
     return strcmp(Base, "CON") != 0 && strcmp(Base, "PRN") != 0 && strcmp(Base, "AUX") != 0 && strcmp(Base, "NUL") != 0 && !(Index == 4 && (memcmp(Base, "COM", 3) == 0 || memcmp(Base, "LPT", 3) == 0) && Base[3] >= '0' && Base[3] <= '9');
 }
 
-BOOLEAN CPMPackPath(CPM_STRING *Path)
+STATIC BOOLEAN NormalizePackPath(CPM_STRING *Path, BOOLEAN Binary)
 {
     if (!Path->Length || Path->Data[0] == '/' || Path->Data[0] == '\\')
     {
@@ -104,7 +104,7 @@ BOOLEAN CPMPackPath(CPM_STRING *Path)
             {
                 memcpy(Part, Start, Length);
                 Part[Length] = '\0';
-                Result       = !Ignored(Part, !Normal.Length) && (!Normal.Length || CPStringAppend(&Normal, "/")) && CPStringInsert(&Normal, Normal.Length, Start, Length);
+                Result       = (!Ignored(Part, !Normal.Length) || (Binary && !Normal.Length && strcmp(Part, "Build") == 0)) && (!Normal.Length || CPStringAppend(&Normal, "/")) && CPStringInsert(&Normal, Normal.Length, Start, Length);
             }
             if (Result)
             {
@@ -136,6 +136,16 @@ BOOLEAN CPMPackPath(CPM_STRING *Path)
         CPStringFree(&Normal);
     }
     return Result;
+}
+
+BOOLEAN CPMPackPath(CPM_STRING *Path)
+{
+    return NormalizePackPath(Path, FALSE);
+}
+
+BOOLEAN CPMPackBinaryPath(CPM_STRING *Path)
+{
+    return NormalizePackPath(Path, TRUE);
 }
 
 STATIC BOOLEAN SelectPath(CSTRING8 Path, CONST CPM_PATH_LIST *List, BOOLEAN Directory)
@@ -196,7 +206,7 @@ STATIC BOOLEAN AddEntry(struct archive *Writer, CPM_PACK *Pack, CSTRING8 Path, P
     {
         archive_entry_set_pathname(Entry, Path);
         archive_entry_set_filetype(Entry, Directory ? AE_IFDIR : AE_IFREG);
-        archive_entry_set_perm(Entry, Directory || (Info->st_mode & 0111) ? 0755 : 0644);
+        archive_entry_set_perm(Entry, Directory || (Info->st_mode & 0111) || (Pack->LinuxBinary && strcmp(Path, Pack->LinuxBinary) == 0) ? 0755 : 0644);
         archive_entry_set_mtime(Entry, Info->st_mtime, 0);
         archive_entry_set_size(Entry, (la_int64_t) Remaining);
         Result = archive_write_header(Writer, Entry) == ARCHIVE_OK;
@@ -310,7 +320,9 @@ STATIC BOOLEAN WalkProject(struct archive *Writer, CPM_PACK *Pack, CSTRING8 Root
             PACK_FILE_TYPE Type = PackType(Path.Data, &Info);
             INT32 Excluded = Type == PACK_FILE || Type == PACK_DIRECTORY ? IgnorePackagePath(Pack->Ignore, Path.Data, Type) : 1;
             Result = Excluded >= 0;
-            if (Excluded == 0 && (!Pack->Module || strcmp(Path.Data, "CPM.cfg") == 0 || strcmp(Path.Data, "README") == 0 || strcmp(Path.Data, "README.md") == 0 || SelectPath(Path.Data, &Pack->Config->Includes, Type == PACK_DIRECTORY) || SelectPath(Path.Data, &Pack->Config->Sources, Type == PACK_DIRECTORY) || SelectPath(Path.Data, &Pack->Config->Files, Type == PACK_DIRECTORY)))
+            BOOLEAN ExplicitBinary = (Pack->WindowsBinary && strcmp(Path.Data, Pack->WindowsBinary) == 0) ||
+                                     (Pack->LinuxBinary && strcmp(Path.Data, Pack->LinuxBinary) == 0);
+            if (!ExplicitBinary && Excluded == 0 && (!Pack->Module || strcmp(Path.Data, "CPM.cfg") == 0 || strcmp(Path.Data, "README") == 0 || strcmp(Path.Data, "README.md") == 0 || SelectPath(Path.Data, &Pack->Config->Includes, Type == PACK_DIRECTORY) || SelectPath(Path.Data, &Pack->Config->Sources, Type == PACK_DIRECTORY) || SelectPath(Path.Data, &Pack->Config->Files, Type == PACK_DIRECTORY)))
             {
                 Result = ValidComponent(Name, strlen(Name)) && AddEntry(Writer, Pack, Path.Data, Type, &Info);
                 if (Result && Type == PACK_DIRECTORY)
@@ -329,9 +341,33 @@ STATIC BOOLEAN WalkProject(struct archive *Writer, CPM_PACK *Pack, CSTRING8 Root
     return Result;
 }
 
-BOOLEAN CPMCreateArchive(CSTRING8 Destination, CONST CPM_CONFIG *Config)
+STATIC BOOLEAN AddBinary(struct archive *Writer, CPM_PACK *Pack, CSTRING8 Path)
 {
-    CPM_PACK Pack = {.Config = Config, .Module = strcmp(Config->Type.Data, "Module") == 0};
+    if (!Path)
+    {
+        return TRUE;
+    }
+    struct stat Info;
+    if (PackType(Path, &Info) != PACK_FILE || !Info.st_size)
+    {
+        fprintf(stderr, GetText(TEXT_CANNOT_PACKAGE_PATH), Path);
+        return FALSE;
+    }
+    return AddEntry(Writer, Pack, Path, PACK_FILE, &Info);
+}
+
+STATIC BOOLEAN PackProject(struct archive *Writer, CPM_PACK *Pack)
+{
+    BOOLEAN Same = Pack->WindowsBinary && Pack->LinuxBinary && strcmp(Pack->WindowsBinary, Pack->LinuxBinary) == 0;
+    return WalkProject(Writer, Pack, "", 0) &&
+           (Same || AddBinary(Writer, Pack, Pack->WindowsBinary)) &&
+           AddBinary(Writer, Pack, Pack->LinuxBinary);
+}
+
+STATIC BOOLEAN CreateArchive(CSTRING8 Destination, CONST CPM_CONFIG *Config, CSTRING8 Windows, CSTRING8 Linux)
+{
+    CPM_PACK Pack = {.Config = Config, .Module = strcmp(Config->Type.Data, "Module") == 0,
+                     .WindowsBinary = Windows, .LinuxBinary = Linux};
     Pack.Ignore = archive_match_new();
     if (!Pack.Ignore)
     {
@@ -343,7 +379,7 @@ BOOLEAN CPMCreateArchive(CSTRING8 Destination, CONST CPM_CONFIG *Config)
         archive_match_free(Pack.Ignore);
         return FALSE;
     }
-    if (!WalkProject(NULLPTR, &Pack, "", 0))
+    if (!PackProject(NULLPTR, &Pack))
     {
         archive_match_free(Pack.Ignore);
         return FALSE;
@@ -368,7 +404,7 @@ BOOLEAN CPMCreateArchive(CSTRING8 Destination, CONST CPM_CONFIG *Config)
     BOOLEAN         Result = Writer && archive_write_add_filter_gzip(Writer) == ARCHIVE_OK && archive_write_set_format_pax_restricted(Writer) == ARCHIVE_OK && archive_write_open(Writer, &Pack, NULLPTR, WriteArchive, NULLPTR) == ARCHIVE_OK;
     if (Result)
     {
-        Result = WalkProject(Writer, &Pack, "", 0);
+        Result = PackProject(Writer, &Pack);
         Result = archive_write_close(Writer) == ARCHIVE_OK && Result;
     }
     if (Writer)
@@ -386,5 +422,21 @@ BOOLEAN CPMCreateArchive(CSTRING8 Destination, CONST CPM_CONFIG *Config)
     {
         remove(Destination);
     }
+    return Result;
+}
+
+BOOLEAN CPMCreateArchive(CSTRING8 Destination, CONST CPM_CONFIG *Config)
+{
+    CPM_INI Ini = {0};
+    if (CPMIniLoad(&Ini, "CPM.cfg", NULLPTR) != CPM_INI_OK)
+    {
+        return FALSE;
+    }
+    CSTRING8 Windows = CPMIniGet(&Ini, "Install", "WindowsBinary");
+    CSTRING8 Linux = CPMIniGet(&Ini, "Install", "LinuxBinary");
+    BOOLEAN Module = strcmp(Config->Type.Data, "Module") == 0;
+    BOOLEAN Result = CreateArchive(Destination, Config, !Module && Windows && *Windows ? Windows : NULLPTR,
+                                   !Module && Linux && *Linux ? Linux : NULLPTR);
+    CPMIniFree(&Ini);
     return Result;
 }

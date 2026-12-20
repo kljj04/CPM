@@ -62,9 +62,13 @@ typedef struct
 INT32 CPMPackage(CSTRING8 Identity, BOOLEAN Clone, BOOLEAN CheckBuild);
 
 INT32 CPMRemove(CSTRING8 Identity);
+INT32 CPMRemoveGlobal(CSTRING8 Identity);
 
 INT32 CPMResolveIdentity(CSTRING8 Identity, BOOLEAN NameOnly, CPM_PACKAGE_ID *Id);
 INT32 CPMInfo(CSTRING8 Identity);
 
 INT32 CPMUpdate(CSTRING8 Identity);
 INT32 CPMInstallGlobal(CSTRING8 Identity);
+INT32 CPMUpdateGlobal(CSTRING8 Identity);
+
+BOOLEAN CPMValidInstallBinary(CSTRING8 Path, BOOLEAN Windows);
