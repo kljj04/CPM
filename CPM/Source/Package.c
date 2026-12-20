@@ -766,7 +766,7 @@ STATIC VOID ResetPlan(CPM_PACKAGE_PLAN *Plan)
 
 STATIC BOOLEAN IsLocalDirectory(CSTRING8 Path);
 
-STATIC BOOLEAN ReadInstalledDependencies(CPM_PACKAGE_PLAN *Plan, CONST CPM_PACKAGE_ID *Requested, CSTRING8 Path, USIZE Depth)
+STATIC BOOLEAN ReadInstalledPackages(CPM_PACKAGE_PLAN *Plan, CONST CPM_PACKAGE_ID *Requested, CSTRING8 Path, USIZE Depth, FILE *Lock)
 {
     DIR *Directory = opendir(Path);
     if (!Directory)
@@ -797,7 +797,12 @@ STATIC BOOLEAN ReadInstalledDependencies(CPM_PACKAGE_PLAN *Plan, CONST CPM_PACKA
         {
             if (Depth < 2)
             {
-                Result = ReadInstalledDependencies(Plan, Requested, Child.Data, Depth + 1);
+                Result = ReadInstalledPackages(Plan, Requested, Child.Data, Depth + 1, Lock);
+            }
+            else if (Lock)
+            {
+                CSTRING8 Key = Path + strlen("CPM_PACKAGES/");
+                Result = fprintf(Lock, "%s = %s\n", Key, Entry->d_name) >= 0;
             }
             else
             {
@@ -814,6 +819,46 @@ STATIC BOOLEAN ReadInstalledDependencies(CPM_PACKAGE_PLAN *Plan, CONST CPM_PACKA
     }
     closedir(Directory);
     return Result;
+}
+
+STATIC VOID UpdatePackageLock(VOID)
+{
+    if (!CPDirectoryExists(".cpm") && CPCreateDirectory(".cpm") != 0)
+    {
+        fputs(GetText(TEXT_CANNOT_WRITE_PACKAGE_LOCK), stderr);
+        return;
+    }
+    FILE *Lock = fopen(CPM_LOCK_TEMP, "wx");
+    if (!Lock)
+    {
+        fputs(GetText(TEXT_CANNOT_WRITE_PACKAGE_LOCK), stderr);
+        return;
+    }
+    BOOLEAN Result = fputs("[Dependencies]\n", Lock) >= 0 &&
+                     ReadInstalledPackages(NULLPTR, NULLPTR, "CPM_PACKAGES", 0, Lock);
+    Result = fclose(Lock) == 0 && Result;
+    if (!Result || !CPReplaceFile(CPM_LOCK_TEMP, CPM_LOCK_PATH))
+    {
+        remove(CPM_LOCK_TEMP);
+        fputs(GetText(TEXT_CANNOT_WRITE_PACKAGE_LOCK), stderr);
+    }
+}
+
+STATIC VOID PreferLockedVersion(CPM_PACKAGE_NODE *Node, CONST CPM_INI *Lock)
+{
+    if (Node->Preferred[0] || Node->Override || HasConflict(Node))
+    {
+        return;
+    }
+
+    CHAR8 Key[204];
+    snprintf(Key, sizeof(Key), "%s/%s", Node->Id.Author, Node->Id.Name);
+    CSTRING8 Version = CPMIniGet(Lock, "Dependencies", Key);
+    CPM_VERSION Parsed;
+    if (Version && ValidName(Version, strlen(Version)) && CPMVersionParse(Version, &Parsed) && MatchesVersion(Node, Version))
+    {
+        strcpy(Node->Preferred, Version);
+    }
 }
 
 STATIC BOOLEAN VisitDependency(CONST CPM_PACKAGE_PLAN *Plan, USIZE Index, UINT8 State[CPM_MAX_PACKAGES], USIZE Stack[CPM_MAX_PACKAGES], USIZE Depth)
@@ -867,12 +912,12 @@ STATIC BOOLEAN CheckDependencyCycles(CONST CPM_PACKAGE_PLAN *Plan)
     return TRUE;
 }
 
-STATIC BOOLEAN ResolvePlan(CPM_PACKAGE_PLAN *Plan, CONST CPM_PACKAGE_ID *Requested, CONST CPM_INI *Project)
+STATIC BOOLEAN ResolvePlan(CPM_PACKAGE_PLAN *Plan, CONST CPM_PACKAGE_ID *Requested, CONST CPM_INI *Project, CONST CPM_INI *Lock)
 {
     for (USIZE Attempt = 0; Attempt < CPM_MAX_PACKAGES; Attempt++)
     {
         ResetPlan(Plan);
-        if ((Requested && !RequirePackage(Plan, Requested, FALSE)) || !ReadDependencies(Plan, Project, Requested, NULLPTR) || (Requested && !ReadInstalledDependencies(Plan, Requested, "CPM_PACKAGES", 0)))
+        if ((Requested && !RequirePackage(Plan, Requested, FALSE)) || !ReadDependencies(Plan, Project, Requested, NULLPTR) || (Requested && !ReadInstalledPackages(Plan, Requested, "CPM_PACKAGES", 0, NULLPTR)))
         {
             return FALSE;
         }
@@ -911,6 +956,7 @@ STATIC BOOLEAN ResolvePlan(CPM_PACKAGE_PLAN *Plan, CONST CPM_PACKAGE_ID *Request
                 return CheckDependencyCycles(Plan);
             }
 
+            PreferLockedVersion(Next, Lock);
             if (!Next->Override && (HasConflict(Next) || !Next->Preferred[0] || !MatchesVersion(Next, Next->Preferred)))
             {
                 if (!ChooseVersion(Plan, Next, HasConflict(Next)))
@@ -1126,9 +1172,20 @@ STATIC INT32 InstallPackages(CONST CPM_PACKAGE_ID *Requested, BOOLEAN CheckBuild
         return CPM_ERROR;
     }
 
+    CPM_INI Lock = {0};
+    if ((CPFileExists(CPM_LOCK_PATH) || CPDirectoryExists(CPM_LOCK_PATH)) &&
+        CPMIniLoad(&Lock, CPM_LOCK_PATH, NULLPTR) != CPM_INI_OK)
+    {
+        fputs(GetText(TEXT_CANNOT_READ_PACKAGE_LOCK), stderr);
+        CPMIniFree(&Lock);
+        free(Plan);
+        CPMIniFree(&Project);
+        return CPM_ERROR;
+    }
+
     Plan->LastConflict = -1;
     INT32 Result       = CPM_ERROR;
-    while (ResolvePlan(Plan, Requested, &Project))
+    while (ResolvePlan(Plan, Requested, &Project, &Lock))
     {
         BOOLEAN Staged  = TRUE;
         USIZE   Changes = 0;
@@ -1159,6 +1216,7 @@ STATIC INT32 InstallPackages(CONST CPM_PACKAGE_ID *Requested, BOOLEAN CheckBuild
                 break;
             }
             puts(GetText(TEXT_NO_PACKAGES_INSTALLED));
+            UpdatePackageLock();
             CPMPrintAvailableHeaders();
             Result = CPM_SUCCESS;
             break;
@@ -1211,6 +1269,7 @@ STATIC INT32 InstallPackages(CONST CPM_PACKAGE_ID *Requested, BOOLEAN CheckBuild
         if (FinishPlan(Plan, TRUE) && KeptConfig)
         {
             puts(GetText(TEXT_INSTALLED_PACKAGES_IN_CPM_PACKAGES));
+            UpdatePackageLock();
             CPMPrintAvailableHeaders();
             Result = CPM_SUCCESS;
         }
@@ -1219,6 +1278,7 @@ STATIC INT32 InstallPackages(CONST CPM_PACKAGE_ID *Requested, BOOLEAN CheckBuild
 
     ResetPlan(Plan);
     free(Plan);
+    CPMIniFree(&Lock);
     CPMIniFree(&Project);
     return Result;
 }
@@ -1345,10 +1405,9 @@ INT32 CPMInfo(CSTRING8 Identity)
         Identity++;
     }
     CSTRING8 Name = Identity ? strchr(Identity, '/') : NULLPTR;
-    BOOLEAN Latest = Name && !strchr(Name + 1, '/');
     CPM_PACKAGE_ID Id = {0};
     CHAR8 Exact[310];
-    INT32 Length = Identity ? snprintf(Exact, sizeof(Exact), "%s%s", Identity, Latest ? "/0.0.0" : "") : -1;
+    INT32 Length = Name && !strchr(Name + 1, '/') ? snprintf(Exact, sizeof(Exact), "%s/0.0.0", Identity) : -1;
     if (Length <= 0 || (USIZE) Length >= sizeof(Exact) || !ReadIdentity(Exact, &Id))
     {
         fputs(GetText(TEXT_USAGE_CPM_INFO), stderr);
@@ -1361,27 +1420,43 @@ INT32 CPMInfo(CSTRING8 Identity)
     }
     CHAR8 Line[512];
     BOOLEAN Result = ReadRegistryText("/api/cli/package/", Identity, Output) && fgets(Line, sizeof(Line), Output);
-    fclose(Output);
     CHAR8 *Type = Result ? strchr(Line, '\t') : NULLPTR;
     CHAR8 *Downloads = Type ? strchr(Type + 1, '\t') : NULLPTR;
     CHAR8 *Description = Downloads ? strchr(Downloads + 1, '\t') : NULLPTR;
     if (!Description)
     {
+        fclose(Output);
         return CPM_ERROR;
     }
     *Type++ = '\0';
     *Downloads++ = '\0';
     *Description++ = '\0';
     Description[strcspn(Description, "\r\n")] = '\0';
-    CHAR8 Resolved[304];
-    if (Latest)
+    printf(GetText(TEXT_PACKAGE_INFO), Identity, Type, Downloads, Description);
+    puts(GetText(TEXT_AVAILABLE_VERSIONS));
+    BOOLEAN Valid = TRUE;
+    CHAR8 Version[104];
+    while (fgets(Version, sizeof(Version), Output))
     {
-        snprintf(Resolved, sizeof(Resolved), "%s/%s/%.100s", Id.Author, Id.Name, Line);
+        USIZE Size = strcspn(Version, "\r\n");
+        CPM_VERSION Parsed;
+        if (!Version[Size] || !ValidName(Version, Size))
+        {
+            Valid = FALSE;
+            break;
+        }
+        Version[Size] = '\0';
+        if (!CPMVersionParse(Version, &Parsed))
+        {
+            Valid = FALSE;
+            break;
+        }
+        printf("    %s\n", Version);
     }
-    printf(GetText(TEXT_PACKAGE_INFO), Latest ? Resolved : Identity, Type, Downloads, Description);
-    return CPM_SUCCESS;
+    Valid = Valid && !ferror(Output);
+    fclose(Output);
+    return Valid ? CPM_SUCCESS : CPM_ERROR;
 }
-
 
 INT32 CPMPackage(CSTRING8 Identity, BOOLEAN Clone, BOOLEAN CheckBuild)
 {
@@ -1445,7 +1520,7 @@ INT32 CPMRemove(CSTRING8 Identity)
     {
         return CPM_ERROR;
     }
-    BOOLEAN Checked  = !IsLocalDirectory("CPM_PACKAGES") || ReadInstalledDependencies(Plan, &Id, "CPM_PACKAGES", 0);
+    BOOLEAN Checked  = !IsLocalDirectory("CPM_PACKAGES") || ReadInstalledPackages(Plan, &Id, "CPM_PACKAGES", 0, NULLPTR);
     BOOLEAN Required = FALSE;
     for (USIZE Index = 0; Index < Plan->Count; Index++)
     {
@@ -1509,6 +1584,7 @@ INT32 CPMRemove(CSTRING8 Identity)
     {
         return CPM_ERROR;
     }
+    UpdatePackageLock();
     printf(GetText(TEXT_REMOVED), Key);
     return CPM_SUCCESS;
 }

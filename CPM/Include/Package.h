@@ -7,6 +7,9 @@
 
 #define CPM_ARCHIVE_LIMIT  (512ULL * 1024 * 1024)
 #define CPM_DOWNLOAD_LIMIT 100000000ULL
+#define CPM_LOCK_PATH ".cpm/cpm.lock"
+#define CPM_LOCK_TEMP ".cpm/cpm.lock.tmp"
+
 #define CPM_MAX_PACKAGES 64
 #define CPM_MAX_VERSIONS 128
 

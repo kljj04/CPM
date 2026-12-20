@@ -17,10 +17,10 @@ cpm info kljj04/cJSON
 cpm install kljj04/cJSON/1.0.0
 ```
 
-A package reference uses `nickname/name/version` and preserves the case of the registered nickname and package name. Omit the version with `cpm info` to inspect the latest published version.
+A package reference uses `nickname/name/version` and preserves the case of the registered nickname and package name. Pass only `nickname/name` to `cpm info` to see the latest package description and all available versions.
 
 - `cpm list packages [--no-pager]` lists public packages.
-- `cpm install` restores dependencies already declared in `CPM.cfg`.
+- `cpm install` restores dependencies already declared in `CPM.cfg`. CPM records installed versions in the local `.cpm/cpm.lock` file and prefers recorded versions that still satisfy the current requirements.
 - After downloading dependencies, CPM warns about duplicate header names. When a build command is configured, CPM runs a test build and rolls back the install if the build fails. Use `--check-build` to require a build check or to recheck unchanged dependencies.
 - `cpm clone nickname/name/version` extracts a complete package into a new directory.
 - `cpm remove nickname/name` removes an installed dependency from the current project.
