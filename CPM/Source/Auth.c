@@ -10,12 +10,6 @@
 #include <Progress.h>
 #include <Hash.h>
 
-typedef struct
-{
-    CHAR8 Data[128];
-    USIZE Length;
-} CPM_AUTH_RESPONSE;
-
 CSTRING8 CPMRegistryURL(VOID)
 {
     CSTRING8 URL = getenv("CPM_REGISTRY_URL");

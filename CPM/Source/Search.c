@@ -7,18 +7,25 @@
 #include <Auth.h>
 #include <Search.h>
 
-#define CPM_SEARCH_LIMIT          100
-#define CPM_SEARCH_RESPONSE_LIMIT 65536
-
-STATIC USIZE ReadSearch(CHAR8 *Data, USIZE Size, USIZE Count, PVOID Context)
+STATIC USIZE ReadRows(CHAR8 *Data, USIZE Size, USIZE Count, PVOID Context, USIZE Limit)
 {
     CPM_STRING *Body = Context;
-    if (!Size || Count > (CPM_SEARCH_RESPONSE_LIMIT - Body->Length) / Size)
+    if (!Size || Count > (Limit - Body->Length) / Size)
     {
         return 0;
     }
     USIZE Length = Size * Count;
     return CPStringInsert(Body, Body->Length, Data, Length) ? Length : 0;
+}
+
+STATIC USIZE ReadSearch(CHAR8 *Data, USIZE Size, USIZE Count, PVOID Context)
+{
+    return ReadRows(Data, Size, Count, Context, CPM_SEARCH_RESPONSE_LIMIT);
+}
+
+STATIC USIZE ReadCatalog(CHAR8 *Data, USIZE Size, USIZE Count, PVOID Context)
+{
+    return ReadRows(Data, Size, Count, Context, CPM_CATALOG_RESPONSE_LIMIT);
 }
 
 STATIC BOOLEAN ReadRow(CHAR8 *Row, USIZE Length)
@@ -33,20 +40,8 @@ STATIC BOOLEAN ReadRow(CHAR8 *Row, USIZE Length)
     }
     USIZE IdentityLength = (USIZE) (First - Row);
     USIZE TypeLength     = (USIZE) (End - Third - 1);
-    return strspn(Row, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/_.+-") == IdentityLength && strspn(First + 1, "0123456789") == (USIZE) (Second - First - 1) && !memchr(Second + 1, '\r', (USIZE) (Third - Second - 1)) && ((TypeLength == 6 && strncmp(Third + 1, "Module", 6) == 0) || (TypeLength == 7 && strncmp(Third + 1, "Project", 7) == 0) || (TypeLength == 4 && strncmp(Third + 1, "Both", 4) == 0));
+    return strspn(Row + (*Row == '@'), "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/_.+-") + (*Row == '@') == IdentityLength && strspn(First + 1, "0123456789") == (USIZE) (Second - First - 1) && !memchr(Second + 1, '\r', (USIZE) (Third - Second - 1)) && ((TypeLength == 6 && strncmp(Third + 1, "Module", 6) == 0) || (TypeLength == 7 && strncmp(Third + 1, "Project", 7) == 0) || (TypeLength == 4 && strncmp(Third + 1, "Both", 4) == 0));
 }
-
-typedef struct
-{
-    CSTRING8 Identity;
-    INT32    IdentityLength;
-    CSTRING8 Downloads;
-    INT32    DownloadLength;
-    CSTRING8 Description;
-    INT32    DescriptionLength;
-    CSTRING8 Type;
-    INT32    TypeLength;
-} CPM_SEARCH_ROW;
 
 STATIC VOID PrintRows(FILE *Output, CONST CPM_SEARCH_ROW *Rows, USIZE Start, USIZE End, BOOLEAN Color)
 {
@@ -65,7 +60,7 @@ STATIC VOID PrintTruncation(FILE *Output, BOOLEAN Truncated)
     }
 }
 
-STATIC INT32 PrintSearch(CONST CPM_STRING *Body, BOOLEAN NoPager)
+STATIC INT32 PrintSearch(CONST CPM_STRING *Body, BOOLEAN NoPager, BOOLEAN Catalog)
 {
     if (!Body->Length)
     {
@@ -73,7 +68,20 @@ STATIC INT32 PrintSearch(CONST CPM_STRING *Body, BOOLEAN NoPager)
         return CPM_SUCCESS;
     }
 
-    CPM_SEARCH_ROW Rows[CPM_SEARCH_LIMIT];
+    USIZE Limit = CPM_SEARCH_LIMIT;
+    if (Catalog)
+    {
+        Limit = 0;
+        for (USIZE Index = 0; Index < Body->Length; Index++)
+        {
+            Limit += Body->Data[Index] == '\n';
+        }
+    }
+    CPM_SEARCH_ROW *Rows = malloc((Limit ? Limit : 1) * sizeof(*Rows));
+    if (!Rows)
+    {
+        return CPM_ERROR;
+    }
     USIZE          Count     = 0;
     BOOLEAN        Truncated = FALSE;
     CSTRING8       End       = Body->Data + Body->Length;
@@ -82,10 +90,11 @@ STATIC INT32 PrintSearch(CONST CPM_STRING *Body, BOOLEAN NoPager)
         CHAR8 *Newline = memchr(Row, '\n', (USIZE) (End - Row));
         if (!Newline || !ReadRow(Row, (USIZE) (Newline - Row)))
         {
+            free(Rows);
             fputs(GetText(TEXT_INVALID_SEARCH_RESPONSE), stderr);
             return CPM_ERROR;
         }
-        if (Count == CPM_SEARCH_LIMIT)
+        if (Count == Limit)
         {
             Truncated = TRUE;
             break;
@@ -106,7 +115,7 @@ STATIC INT32 PrintSearch(CONST CPM_STRING *Body, BOOLEAN NoPager)
         CSTRING8 Terminal = getenv("TERM");
         if (Terminal && strcmp(Terminal, "dumb") != 0)
         {
-            Output = popen("less -R -S -+F", "w");
+            Output = popen(Catalog ? "less -R -S -F -X" : "less -R -S -+F", "w");
         }
 #endif
         if (!Output)
@@ -115,6 +124,7 @@ STATIC INT32 PrintSearch(CONST CPM_STRING *Body, BOOLEAN NoPager)
         }
     }
     PrintRows(Output, Rows, 0, Count, IsColorEnabled(stdout));
+    free(Rows);
     PrintTruncation(Output, Truncated);
     if (Output != stdout)
     {
@@ -127,21 +137,16 @@ STATIC INT32 PrintSearch(CONST CPM_STRING *Body, BOOLEAN NoPager)
     return fflush(stdout) == 0 ? CPM_SUCCESS : CPM_ERROR;
 }
 
-INT32 CPMSearch(CSTRING8 Keyword, BOOLEAN NoPager)
+STATIC INT32 FetchSearch(CSTRING8 Keyword, BOOLEAN NoPager)
 {
-    USIZE Length = strlen(Keyword);
-    if (!Length || Length > 120 || strspn(Keyword, " ") == Length || strpbrk(Keyword, "\r\n\t"))
-    {
-        fputs(GetText(TEXT_USAGE_CPM_SEARCH_KEYWORD_NO_PAGER_UP_TO), stderr);
-        return CPM_USAGE;
-    }
-
+    BOOLEAN Catalog = Keyword == NULLPTR;
+    USIZE Length = Catalog ? 0 : strlen(Keyword);
     CURL *Client = curl_easy_init();
     if (!Client)
     {
         return CPM_ERROR;
     }
-    CHAR8   *Escaped    = curl_easy_escape(Client, Keyword, (INT32) Length);
+    CHAR8   *Escaped    = Catalog ? NULLPTR : curl_easy_escape(Client, Keyword, (INT32) Length);
     CSTRING8 Base       = CPMRegistryURL();
     USIZE    BaseLength = strlen(Base);
     while (BaseLength && Base[BaseLength - 1] == '/')
@@ -151,21 +156,21 @@ INT32 CPMSearch(CSTRING8 Keyword, BOOLEAN NoPager)
 
     CPM_STRING Address = {0}, Body = {0};
     INT32      Result = CPM_ERROR;
-    if (Escaped && BaseLength && !strpbrk(Base, "\r\n?#") && CPStringInsert(&Address, 0, Base, BaseLength) && CPStringAppend(&Address, "/search?q=") && CPStringAppend(&Address, Escaped))
+    if ((Catalog || Escaped) && BaseLength && !strpbrk(Base, "\r\n?#") && CPStringInsert(&Address, 0, Base, BaseLength) && CPStringAppend(&Address, Catalog ? "/api/cli/packages" : "/search?q=") && (Catalog || CPStringAppend(&Address, Escaped)))
     {
         curl_easy_setopt(Client, CURLOPT_URL, Address.Data);
         curl_easy_setopt(Client, CURLOPT_PROTOCOLS_STR, "http,https");
         curl_easy_setopt(Client, CURLOPT_NOPROXY, "127.0.0.1");
         curl_easy_setopt(Client, CURLOPT_CONNECTTIMEOUT, 10L);
         curl_easy_setopt(Client, CURLOPT_TIMEOUT, 30L);
-        curl_easy_setopt(Client, CURLOPT_WRITEFUNCTION, ReadSearch);
+        curl_easy_setopt(Client, CURLOPT_WRITEFUNCTION, Catalog ? ReadCatalog : ReadSearch);
         curl_easy_setopt(Client, CURLOPT_WRITEDATA, &Body);
         CURLcode Code   = curl_easy_perform(Client);
         LONG     Status = 0;
         curl_easy_getinfo(Client, CURLINFO_RESPONSE_CODE, &Status);
         if (Code == CURLE_OK && Status == 200)
         {
-            Result = PrintSearch(&Body, NoPager);
+            Result = PrintSearch(&Body, NoPager, Catalog);
         }
         else
         {
@@ -182,4 +187,21 @@ INT32 CPMSearch(CSTRING8 Keyword, BOOLEAN NoPager)
     CPStringFree(&Address);
     curl_easy_cleanup(Client);
     return Result;
+}
+
+INT32 CPMSearch(CSTRING8 Keyword, BOOLEAN NoPager)
+{
+    USIZE Length = strlen(Keyword);
+    if (!Length || Length > 120 || strspn(Keyword, " ") == Length || strpbrk(Keyword, "\r\n\t"))
+    {
+        fputs(GetText(TEXT_USAGE_CPM_SEARCH_KEYWORD_NO_PAGER_UP_TO), stderr);
+        return CPM_USAGE;
+    }
+
+    return FetchSearch(Keyword, NoPager);
+}
+
+INT32 CPMListPackages(BOOLEAN NoPager)
+{
+    return FetchSearch(NULLPTR, NoPager);
 }

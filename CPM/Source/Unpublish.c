@@ -7,29 +7,7 @@
 #include <Auth.h>
 #include <Config.h>
 #include <Unpublish.h>
-
-typedef struct
-{
-    CHAR8 Data[340];
-    USIZE Length;
-} CPM_UNPUBLISH_RESPONSE;
-
-STATIC BOOLEAN ValidPart(CSTRING8 Start, USIZE Length)
-{
-    if (!Length || Length > 100 || Start[0] == '.')
-    {
-        return FALSE;
-    }
-    for (USIZE Index = 0; Index < Length; Index++)
-    {
-        CHAR8 Byte = Start[Index];
-        if (!((Byte >= 'a' && Byte <= 'z') || (Byte >= 'A' && Byte <= 'Z') || (Byte >= '0' && Byte <= '9') || Byte == '_' || Byte == '-' || Byte == '.' || Byte == '+'))
-        {
-            return FALSE;
-        }
-    }
-    return TRUE;
-}
+#include <Package.h>
 
 STATIC USIZE ReadResponse(CHAR8 *Data, USIZE Size, USIZE Count, PVOID Context)
 {
@@ -47,14 +25,14 @@ STATIC USIZE ReadResponse(CHAR8 *Data, USIZE Size, USIZE Count, PVOID Context)
 
 INT32 CPMUnpublish(CSTRING8 Identity)
 {
-    CSTRING8    Name    = Identity ? strchr(Identity, '/') : NULLPTR;
-    CSTRING8    Version = Name ? strchr(Name + 1, '/') : NULLPTR;
-    CPM_VERSION Parsed;
-    if (!Version || !ValidPart(Identity, (USIZE) (Name - Identity)) || !ValidPart(Name + 1, (USIZE) (Version - Name - 1)) || !ValidPart(Version + 1, strlen(Version + 1)) || !CPMVersionParse(Version + 1, &Parsed))
+    CPM_PACKAGE_ID Id = {0};
+    INT32 Resolved = CPMResolveIdentity(Identity, FALSE, &Id);
+    if (Resolved != CPM_SUCCESS)
     {
-        fputs(GetText(TEXT_USAGE_CPM_UNPUBLISH), stderr);
-        return CPM_USAGE;
+        return Resolved;
     }
+    CHAR8 RouteIdentity[304];
+    snprintf(RouteIdentity, sizeof(RouteIdentity), "%s/%s/%s", Id.Author, Id.Name, Id.Version);
 
     CPM_STRING Token = {0};
     if (!CPMLoadSession(&Token))
@@ -84,7 +62,7 @@ INT32 CPMUnpublish(CSTRING8 Identity)
     CURLcode               Code     = CURLE_URL_MALFORMAT;
     LONG                   Status   = 0;
     CHAR8                 *Scheme = NULLPTR, *Host = NULLPTR;
-    if (Client && URL && Headers && BaseLength && BaseLength < 4000 && !strpbrk(Base, "\r\n?#") && CPStringInsert(&Address, 0, Base, BaseLength) && CPStringAppend(&Address, "/packages/") && CPStringAppend(&Address, Identity) && curl_url_set(URL, CURLUPART_URL, Address.Data, CURLU_DISALLOW_USER) == CURLUE_OK && curl_url_get(URL, CURLUPART_SCHEME, &Scheme, 0) == CURLUE_OK && curl_url_get(URL, CURLUPART_HOST, &Host, 0) == CURLUE_OK && (strcmp(Scheme, "https") == 0 || (strcmp(Scheme, "http") == 0 && strcmp(Host, "127.0.0.1") == 0)))
+    if (Client && URL && Headers && BaseLength && BaseLength < 4000 && !strpbrk(Base, "\r\n?#") && CPStringInsert(&Address, 0, Base, BaseLength) && CPStringAppend(&Address, "/packages/") && CPStringAppend(&Address, RouteIdentity) && curl_url_set(URL, CURLUPART_URL, Address.Data, CURLU_DISALLOW_USER) == CURLUE_OK && curl_url_get(URL, CURLUPART_SCHEME, &Scheme, 0) == CURLUE_OK && curl_url_get(URL, CURLUPART_HOST, &Host, 0) == CURLUE_OK && (strcmp(Scheme, "https") == 0 || (strcmp(Scheme, "http") == 0 && strcmp(Host, "127.0.0.1") == 0)))
     {
         curl_easy_setopt(Client, CURLOPT_CURLU, URL);
         curl_easy_setopt(Client, CURLOPT_PROTOCOLS_STR, "http,https");

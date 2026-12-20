@@ -7,6 +7,8 @@ Build/Objects/$(TARGET_OS)/%.o: %.c Makefiles/Configs.mk Makefiles/CPM.mk Makefi
 	@$(call PRINT_CYAN,[CC] $<)
 	@$(CC) $(CPM_CFLAGS) -c $< -o $@
 
+Build/Objects/$(TARGET_OS)/CPM/CPM.o: CPM.cfg
+
 CompileCPM: $(CPM_OBJS)
 
 $(CPM_TARGET): $(CPM_OBJS) $(CPM_ARCHIVES) Makefiles/Configs.mk Makefiles/CPM.mk Makefiles/CPMCONF.mk

@@ -13,9 +13,6 @@
 #include <archive.h>
 #include <archive_entry.h>
 
-#define CPM_COMPRESSED_LIMIT 95000000ULL
-#define CPM_CONTENT_LIMIT    (512ULL * 1024 * 1024)
-
 typedef enum
 {
     PACK_MISSING,
@@ -23,20 +20,6 @@ typedef enum
     PACK_DIRECTORY,
     PACK_UNSUPPORTED
 } PACK_FILE_TYPE;
-
-typedef struct
-{
-    FILE             *File;
-    USIZE             Compressed;
-    UINT64            Uncompressed;
-    USIZE             Count;
-    CONST CPM_CONFIG *Config;
-    BOOLEAN           Module;
-    BOOLEAN           TooLarge;
-    CPM_PROGRESS     *Progress;
-    UINT64            Total;
-    UINT64            Processed;
-} CPM_PACK;
 
 STATIC PACK_FILE_TYPE PackType(CSTRING8 Path, struct stat *Info)
 {

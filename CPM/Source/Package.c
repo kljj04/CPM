@@ -20,25 +20,6 @@
 #include <Hash.h>
 #include <Progress.h>
 
-#define CPM_ARCHIVE_LIMIT  (512ULL * 1024 * 1024)
-#define CPM_DOWNLOAD_LIMIT 100000000ULL
-
-typedef struct
-{
-    CHAR8 Author[101];
-    CHAR8 Name[101];
-    CHAR8 Version[101];
-} CPM_PACKAGE_ID;
-
-typedef struct
-{
-    FILE   *File;
-    USIZE   Length;
-    CHAR8   Expected[65];
-    BOOLEAN HasExpected;
-    BOOLEAN InvalidHash;
-} CPM_DOWNLOAD;
-
 STATIC BOOLEAN ValidName(CSTRING8 Text, USIZE Length)
 {
     if (!Length || Length > 100 || Text[0] == '.')
@@ -509,7 +490,7 @@ STATIC BOOLEAN ReadManifest(FILE *File, CPM_INI *Ini)
     return Result;
 }
 
-STATIC BOOLEAN LoadInstallFilter(FILE *File, CONST CPM_PACKAGE_ID *Id, CPM_CONFIG *Filter)
+STATIC BOOLEAN LoadInstallFilter(FILE *File, CONST CPM_PACKAGE_ID *Id, CPM_CONFIG *Filter, BOOLEAN *ProjectOnly)
 {
     CPM_INI  Ini     = {0};
     BOOLEAN  Result  = ReadManifest(File, &Ini);
@@ -517,7 +498,10 @@ STATIC BOOLEAN LoadInstallFilter(FILE *File, CONST CPM_PACKAGE_ID *Id, CPM_CONFI
     CSTRING8 Author  = CPMIniGet(&Ini, "Package", "Author");
     CSTRING8 Name    = CPMIniGet(&Ini, "Package", "Name");
     CSTRING8 Version = CPMIniGet(&Ini, "Package", "Version");
-    Result           = Result && Type && (strcmp(Type, "Module") == 0 || strcmp(Type, "Both") == 0) && Author && Name && Version && strcmp(Author, Id->Author) == 0 && strcmp(Name, Id->Name) == 0 && strcmp(Version, Id->Version) == 0;
+    Result = Result && Author && Name && Version && strcmp(Author, Id->Author) == 0 &&
+             strcmp(Name, Id->Name) == 0 && strcmp(Version, Id->Version) == 0;
+    *ProjectOnly = Result && Type && strcmp(Type, "Project") == 0;
+    Result = Result && Type && (strcmp(Type, "Module") == 0 || strcmp(Type, "Both") == 0);
     if (Result)
     {
         Result = CPMPathsParse(&Filter->Includes, CPMIniGet(&Ini, "Paths", "Includes")) && CPMPathsParse(&Filter->Sources, CPMIniGet(&Ini, "Paths", "Sources")) && CPMPathsParse(&Filter->Files, CPMIniGet(&Ini, "Paths", "Files"));
@@ -536,41 +520,10 @@ STATIC BOOLEAN LoadInstallFilter(FILE *File, CONST CPM_PACKAGE_ID *Id, CPM_CONFI
     CPMIniFree(&Ini);
     if (!Result)
     {
-        fputs(GetText(TEXT_CANNOT_INSTALL_PACKAGE_EXPECTED_A_MATCHING_MODULE_OR), stderr);
+        fputs(GetText(*ProjectOnly ? TEXT_CANNOT_INSTALL_PROJECT_AS_MODULE : TEXT_CANNOT_INSTALL_PACKAGE_EXPECTED_A_MATCHING_MODULE_OR), stderr);
     }
     return Result;
 }
-
-#define CPM_MAX_PACKAGES 64
-#define CPM_MAX_VERSIONS 128
-
-typedef struct
-{
-    CPM_PACKAGE_ID Id;
-    CHAR8          Exact[101];
-    CHAR8          Minimum[101];
-    CHAR8          Preferred[101];
-    CHAR8          Destination[384];
-    CHAR8          Stage[384];
-    CHAR8          Backup[384];
-    CHAR8          Previous[384];
-    FILE          *File;
-    BOOLEAN        Active;
-    BOOLEAN        ConflictingExact;
-    BOOLEAN        Override;
-    BOOLEAN        Skip;
-    BOOLEAN        Staged;
-    BOOLEAN        BackedUp;
-    BOOLEAN        Installed;
-    UINT64         Dependencies;
-} CPM_PACKAGE_NODE;
-
-typedef struct
-{
-    CPM_PACKAGE_NODE Nodes[CPM_MAX_PACKAGES];
-    USIZE            Count;
-    INTN             LastConflict;
-} CPM_PACKAGE_PLAN;
 
 STATIC INT32 CompareVersions(CSTRING8 Left, CSTRING8 Right)
 {
@@ -1045,7 +998,7 @@ STATIC BOOLEAN FindInstalledVersion(CSTRING8 Parent, CPM_PACKAGE_NODE *Node)
     return Result;
 }
 
-STATIC BOOLEAN StagePackage(CPM_PACKAGE_NODE *Node)
+STATIC BOOLEAN StagePackage(CPM_PACKAGE_NODE *Node, BOOLEAN *ProjectOnly)
 {
     CHAR8 Author[128];
     CHAR8 Parent[256];
@@ -1067,7 +1020,7 @@ STATIC BOOLEAN StagePackage(CPM_PACKAGE_NODE *Node)
     }
 
     CPM_CONFIG Filter = {0};
-    BOOLEAN    Result = LoadInstallFilter(Node->File, &Node->Id, &Filter) && CreateStage(Node->Stage);
+    BOOLEAN    Result = LoadInstallFilter(Node->File, &Node->Id, &Filter, ProjectOnly) && CreateStage(Node->Stage);
     if (Result)
     {
         Node->Staged = TRUE;
@@ -1166,24 +1119,29 @@ STATIC INT32 InstallPackages(CONST CPM_PACKAGE_ID *Requested)
     {
         BOOLEAN Staged  = TRUE;
         USIZE   Changes = 0;
+        BOOLEAN ProjectOnly = FALSE;
         for (USIZE Index = 0; Index < Plan->Count && Staged; Index++)
         {
             CPM_PACKAGE_NODE *Node = &Plan->Nodes[Index];
             if (Node->Active && !Node->Skip)
             {
-                Staged = StagePackage(Node);
+                Staged = StagePackage(Node, &ProjectOnly);
                 Changes++;
             }
         }
         if (!Staged || !CommitPlan(Plan))
         {
-            fputs(GetText(TEXT_COULD_NOT_INSTALL_PACKAGE_FILES), stderr);
+            if (!ProjectOnly)
+            {
+                fputs(GetText(TEXT_COULD_NOT_INSTALL_PACKAGE_FILES), stderr);
+            }
             FinishPlan(Plan, FALSE);
             break;
         }
         if (!Changes)
         {
             puts(GetText(TEXT_NO_PACKAGES_INSTALLED));
+            CPMPrintAvailableHeaders();
             Result = CPM_SUCCESS;
             break;
         }
@@ -1241,6 +1199,7 @@ STATIC INT32 InstallPackages(CONST CPM_PACKAGE_ID *Requested)
         if (FinishPlan(Plan, TRUE) && KeptConfig)
         {
             puts(GetText(TEXT_INSTALLED_PACKAGES_IN_CPM_PACKAGES));
+            CPMPrintAvailableHeaders();
             Result = CPM_SUCCESS;
         }
         break;
@@ -1286,6 +1245,132 @@ STATIC INT32 ClonePackage(CONST CPM_PACKAGE_ID *Id)
     return CPM_SUCCESS;
 }
 
+STATIC USIZE WriteRegistryText(CHAR8 *Data, USIZE Size, USIZE Count, PVOID Context)
+{
+    return fwrite(Data, Size, Count, Context) * Size;
+}
+
+STATIC BOOLEAN ReadRegistryText(CSTRING8 Route, CSTRING8 Identity, FILE *Output)
+{
+    CURL *Client = curl_easy_init();
+    CPM_STRING Address = {0};
+    CSTRING8 Base = CPMRegistryURL();
+    USIZE Length = strlen(Base);
+    while (Length && Base[Length - 1] == '/')
+    {
+        Length--;
+    }
+    LONG Status = 0;
+    BOOLEAN Result = FALSE;
+    if (Client && Length && !strpbrk(Base, "\r\n?#") && CPStringInsert(&Address, 0, Base, Length) &&
+        CPStringAppend(&Address, Route) && (!Identity || CPStringAppend(&Address, Identity)))
+    {
+        curl_easy_setopt(Client, CURLOPT_URL, Address.Data);
+        curl_easy_setopt(Client, CURLOPT_PROTOCOLS_STR, "http,https");
+        curl_easy_setopt(Client, CURLOPT_NOPROXY, "127.0.0.1");
+        curl_easy_setopt(Client, CURLOPT_CONNECTTIMEOUT, 10L);
+        curl_easy_setopt(Client, CURLOPT_TIMEOUT, 30L);
+        curl_easy_setopt(Client, CURLOPT_WRITEFUNCTION, WriteRegistryText);
+        curl_easy_setopt(Client, CURLOPT_WRITEDATA, Output);
+        CURLcode Code = curl_easy_perform(Client);
+        curl_easy_getinfo(Client, CURLINFO_RESPONSE_CODE, &Status);
+        Result = Code == CURLE_OK && Status == 200 && fseek(Output, 0, SEEK_SET) == 0;
+    }
+    curl_easy_cleanup(Client);
+    CPStringFree(&Address);
+    if (!Result)
+    {
+        fprintf(stderr, GetText(TEXT_REGISTRY_PACKAGE_LOOKUP_FAILED), Status);
+    }
+    return Result;
+}
+
+INT32 CPMResolveIdentity(CSTRING8 Identity, BOOLEAN NameOnly, CPM_PACKAGE_ID *Id)
+{
+    if (Identity && *Identity == '@')
+    {
+        Identity++;
+    }
+    CHAR8 Exact[310];
+    INT32 Length = Identity ? snprintf(Exact, sizeof(Exact), "%s%s", Identity, NameOnly ? "/0.0.0" : "") : -1;
+    if (Length <= 0 || (USIZE) Length >= sizeof(Exact) || !ReadIdentity(Exact, Id))
+    {
+        fputs(GetText(NameOnly ? TEXT_USAGE_CPM_REMOVE_AUTHOR_PACKAGE : TEXT_USE_AUTHOR_PACKAGE_MAJOR_MINOR_PATCH), stderr);
+        return CPM_USAGE;
+    }
+    CHAR8 Handle[101];
+    strcpy(Handle, Id->Author);
+    FILE *Output = tmpfile();
+    if (!Output)
+    {
+        return CPM_ERROR;
+    }
+    CHAR8 Line[512];
+    BOOLEAN Result = ReadRegistryText("/api/cli/package/", NameOnly ? Handle : Identity, Output) &&
+                     fgets(Line, sizeof(Line), Output);
+    fclose(Output);
+    if (!Result)
+    {
+        return CPM_ERROR;
+    }
+    CHAR8 *Metadata = strchr(Line, '\t');
+    if (Metadata)
+    {
+        *Metadata = '\0';
+    }
+    if (!ValidName(Line, strlen(Line)))
+    {
+        return CPM_ERROR;
+    }
+    strcpy(Id->Author, Line);
+    return SafeIdentity(Id) ? CPM_SUCCESS : CPM_USAGE;
+}
+
+INT32 CPMInfo(CSTRING8 Identity)
+{
+    if (Identity && *Identity == '@')
+    {
+        Identity++;
+    }
+    CSTRING8 Name = Identity ? strchr(Identity, '/') : NULLPTR;
+    BOOLEAN Latest = Name && !strchr(Name + 1, '/');
+    CPM_PACKAGE_ID Id = {0};
+    CHAR8 Exact[310];
+    INT32 Length = Identity ? snprintf(Exact, sizeof(Exact), "%s%s", Identity, Latest ? "/0.0.0" : "") : -1;
+    if (Length <= 0 || (USIZE) Length >= sizeof(Exact) || !ReadIdentity(Exact, &Id))
+    {
+        fputs(GetText(TEXT_USAGE_CPM_INFO), stderr);
+        return CPM_USAGE;
+    }
+    FILE *Output = tmpfile();
+    if (!Output)
+    {
+        return CPM_ERROR;
+    }
+    CHAR8 Line[512];
+    BOOLEAN Result = ReadRegistryText("/api/cli/package/", Identity, Output) && fgets(Line, sizeof(Line), Output);
+    fclose(Output);
+    CHAR8 *Type = Result ? strchr(Line, '\t') : NULLPTR;
+    CHAR8 *Downloads = Type ? strchr(Type + 1, '\t') : NULLPTR;
+    CHAR8 *Description = Downloads ? strchr(Downloads + 1, '\t') : NULLPTR;
+    if (!Description)
+    {
+        return CPM_ERROR;
+    }
+    *Type++ = '\0';
+    *Downloads++ = '\0';
+    *Description++ = '\0';
+    Description[strcspn(Description, "\r\n")] = '\0';
+    CHAR8 Resolved[304];
+    if (Latest)
+    {
+        snprintf(Resolved, sizeof(Resolved), "%s/%s/%.100s", Id.Author, Id.Name, Line);
+    }
+    printf(GetText(TEXT_PACKAGE_INFO), Latest ? Resolved : Identity, Type, Downloads, Description);
+    return CPM_SUCCESS;
+}
+
+
 INT32 CPMPackage(CSTRING8 Identity, BOOLEAN Clone)
 {
     if (!Identity && !Clone)
@@ -1293,10 +1378,10 @@ INT32 CPMPackage(CSTRING8 Identity, BOOLEAN Clone)
         return InstallPackages(NULLPTR);
     }
     CPM_PACKAGE_ID Id = {0};
-    if (!ReadIdentity(Identity, &Id) || !SafeIdentity(&Id))
+    INT32 Status = CPMResolveIdentity(Identity, FALSE, &Id);
+    if (Status != CPM_SUCCESS)
     {
-        fputs(GetText(TEXT_USE_AUTHOR_PACKAGE_MAJOR_MINOR_PATCH), stderr);
-        return CPM_USAGE;
+        return Status;
     }
     return Clone ? ClonePackage(&Id) : InstallPackages(&Id);
 }
@@ -1304,12 +1389,10 @@ INT32 CPMPackage(CSTRING8 Identity, BOOLEAN Clone)
 INT32 CPMRemove(CSTRING8 Identity)
 {
     CPM_PACKAGE_ID Id = {0};
-    CHAR8          Exact[225];
-    INT32          Length = snprintf(Exact, sizeof(Exact), "%s/0.0.0", Identity);
-    if (Length <= 0 || (USIZE) Length >= sizeof(Exact) || !ReadIdentity(Exact, &Id) || !SafeIdentity(&Id))
+    INT32 Status = CPMResolveIdentity(Identity, TRUE, &Id);
+    if (Status != CPM_SUCCESS)
     {
-        fputs(GetText(TEXT_USAGE_CPM_REMOVE_AUTHOR_PACKAGE), stderr);
-        return CPM_USAGE;
+        return Status;
     }
 
     CPM_INI Project = {0};

@@ -26,13 +26,6 @@ typedef enum
     LIST_CMAKE_CONFIG
 } LIST_FORMAT;
 
-typedef struct
-{
-    CPM_STRING *Items;
-    USIZE       Count;
-    USIZE       Capacity;
-} LIST_PATHS;
-
 STATIC LIST_FILE_TYPE PathType(CSTRING8 Path)
 {
 #ifdef _WIN32
@@ -140,12 +133,20 @@ STATIC BOOLEAN IsSource(CSTRING8 Path)
     return Extension && (strcmp(Extension, ".c") == 0 || strcmp(Extension, ".s") == 0 || strcmp(Extension, ".S") == 0);
 }
 
-STATIC BOOLEAN GatherSources(LIST_PATHS *Paths, CSTRING8 Path, USIZE Depth)
+STATIC BOOLEAN GatherFiles(LIST_PATHS *Paths, CSTRING8 Path, USIZE Depth, USIZE IncludePrefix)
 {
     LIST_FILE_TYPE Type = PathType(Path);
     if (Type == LIST_FILE)
     {
-        return !IsSource(Path) || AddPath(Paths, Path);
+        if (!IncludePrefix)
+        {
+            return !IsSource(Path) || AddPath(Paths, Path);
+        }
+        CSTRING8 Extension = strrchr(Path, '.');
+        BOOLEAN Header = Extension && (strcmp(Extension, ".h") == 0 || strcmp(Extension, ".H") == 0 ||
+                                      strcmp(Extension, ".hh") == 0 || strcmp(Extension, ".hpp") == 0 ||
+                                      strcmp(Extension, ".hxx") == 0 || strcmp(Extension, ".inc") == 0);
+        return !Header || AddPath(Paths, Path + IncludePrefix);
     }
     if (Type != LIST_DIRECTORY)
     {
@@ -167,7 +168,7 @@ STATIC BOOLEAN GatherSources(LIST_PATHS *Paths, CSTRING8 Path, USIZE Depth)
         if (strcmp(Entry->d_name, ".") != 0 && strcmp(Entry->d_name, "..") != 0)
         {
             CPM_STRING Child = {0};
-            Result           = SafeRelative(Entry->d_name) && JoinPath(&Child, Path, Entry->d_name) && GatherSources(Paths, Child.Data, Depth + 1);
+            Result           = SafeRelative(Entry->d_name) && JoinPath(&Child, Path, Entry->d_name) && GatherFiles(Paths, Child.Data, Depth + 1, IncludePrefix);
             CPStringFree(&Child);
         }
     }
@@ -215,7 +216,7 @@ STATIC BOOLEAN GatherPackage(LIST_PATHS *Paths, CSTRING8 Root, BOOLEAN Headers)
             }
             else
             {
-                Result = GatherSources(Paths, Path.Data, 0);
+                Result = GatherFiles(Paths, Path.Data, 0, 0);
             }
         }
         CPStringFree(&Path);
@@ -300,6 +301,32 @@ STATIC BOOLEAN PrintablePath(CSTRING8 Path, LIST_FORMAT Format)
         }
     }
     return TRUE;
+}
+
+VOID CPMPrintAvailableHeaders(VOID)
+{
+    LIST_PATHS Roots = {0}, Headers = {0};
+    BOOLEAN Result = GatherInstalled(&Roots, "CPM_PACKAGES", TRUE, 0);
+    for (USIZE Index = 0; Result && Index < Roots.Count; Index++)
+    {
+        CSTRING8 Root = Roots.Items[Index].Data;
+        Result = GatherFiles(&Headers, Root, 0, strlen(Root) + 1);
+    }
+    if (Result && Headers.Count)
+    {
+        qsort(Headers.Items, Headers.Count, sizeof(*Headers.Items), ComparePaths);
+        puts(GetText(TEXT_AVAILABLE_HEADERS));
+        for (USIZE Index = 0; Index < Headers.Count; Index++)
+        {
+            CSTRING8 Name = Headers.Items[Index].Data;
+            if ((!Index || strcmp(Name, Headers.Items[Index - 1].Data) != 0) && PrintablePath(Name, LIST_PLAIN))
+            {
+                printf("    <%s>\n", Name);
+            }
+        }
+    }
+    FreePaths(&Roots);
+    FreePaths(&Headers);
 }
 
 STATIC BOOLEAN WriteList(FILE *File, BOOLEAN Headers, LIST_FORMAT Format)
@@ -389,7 +416,7 @@ BOOLEAN CPMWriteBuildConfig(FILE *File, BOOLEAN Makefile, BOOLEAN Explicit)
     {
         if (!Explicit)
         {
-            return fputs("CPM_INCLUDES = $(shell cpm list headers --makefile)\nCPM_SOURCES = $(shell cpm list sources --makefile)\n", File) != EOF;
+            return fputs("CPM_INCLUDES = $(shell cpm paths headers --makefile)\nCPM_SOURCES = $(shell cpm paths sources --makefile)\n", File) != EOF;
         }
         return fputs("CPM_INCLUDES = ", File) != EOF && WriteList(File, TRUE, LIST_MAKEFILE) && fputs("\nCPM_SOURCES = ", File) != EOF && WriteList(File, FALSE, LIST_MAKEFILE) && fputc('\n', File) != EOF;
     }
@@ -414,8 +441,8 @@ BOOLEAN CPMWriteBuildConfig(FILE *File, BOOLEAN Makefile, BOOLEAN Explicit)
     }
     else
     {
-        Result = fputs("execute_process(COMMAND cpm list headers --cmake WORKING_DIRECTORY \"${CPM_PROJECT_ROOT}\" OUTPUT_VARIABLE CPM_INCLUDES COMMAND_ERROR_IS_FATAL ANY)\n"
-                       "execute_process(COMMAND cpm list sources --cmake WORKING_DIRECTORY \"${CPM_PROJECT_ROOT}\" OUTPUT_VARIABLE CPM_SOURCES COMMAND_ERROR_IS_FATAL ANY)\n",
+        Result = fputs("execute_process(COMMAND cpm paths headers --cmake WORKING_DIRECTORY \"${CPM_PROJECT_ROOT}\" OUTPUT_VARIABLE CPM_INCLUDES COMMAND_ERROR_IS_FATAL ANY)\n"
+                       "execute_process(COMMAND cpm paths sources --cmake WORKING_DIRECTORY \"${CPM_PROJECT_ROOT}\" OUTPUT_VARIABLE CPM_SOURCES COMMAND_ERROR_IS_FATAL ANY)\n",
                        File) != EOF;
     }
     return Result && fputs("list(TRANSFORM CPM_INCLUDES PREPEND \"${CPM_PROJECT_ROOT}/\")\n"

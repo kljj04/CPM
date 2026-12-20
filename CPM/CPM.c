@@ -55,6 +55,19 @@ INT32 Main(INT32 ArgC, CHAR8 **ArgV)
     {
         return CPMPackage(NULLPTR, FALSE);
     }
+    if (strcmp(ArgV[1], "info") == 0)
+    {
+        return CPMInfo(ArgC == 3 ? ArgV[2] : NULLPTR);
+    }
+    if (ArgC >= 3 && strcmp(ArgV[1], "list") == 0 && strcmp(ArgV[2], "packages") == 0)
+    {
+        if (ArgC == 3 || (ArgC == 4 && strcmp(ArgV[3], "--no-pager") == 0))
+        {
+            return CPMListPackages(ArgC == 4);
+        }
+        fputs(GetText(TEXT_USAGE_CPM_LIST_HEADERS_SOURCES_MAKEFILE_CMAKE), stderr);
+        return CPM_USAGE;
+    }
     if (ArgC == 3 && strcmp(ArgV[1], "remove") == 0)
     {
         return CPMRemove(ArgV[2]);
@@ -83,7 +96,7 @@ INT32 Main(INT32 ArgC, CHAR8 **ArgV)
         return CPM_USAGE;
     }
 
-    if ((ArgC == 3 || ArgC == 4) && strcmp(ArgV[1], "list") == 0)
+    if ((ArgC == 3 || ArgC == 4) && (strcmp(ArgV[1], "paths") == 0 || strcmp(ArgV[1], "list") == 0))
     {
         return CPMList(ArgV[2], ArgC == 4 ? ArgV[3] : NULLPTR);
     }

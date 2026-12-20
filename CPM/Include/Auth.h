@@ -5,6 +5,12 @@
 
 #include <StdInc.h>
 
+typedef struct
+{
+    CHAR8 Data[128];
+    USIZE Length;
+} CPM_AUTH_RESPONSE;
+
 INT32    CPMAccount(BOOLEAN Register);
 CSTRING8 CPMRegistryURL(VOID);
 BOOLEAN  CPMLoadSession(CPM_STRING *Token);

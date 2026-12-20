@@ -375,6 +375,25 @@ INT32 CPMPublish(VOID)
     return Status;
 }
 
+STATIC VOID PrintPublishedPackageURL(CONST CPM_CONFIG *Config)
+{
+    CSTRING8 Base = CPMRegistryURL();
+    USIZE Length = strlen(Base);
+    while (Length && Base[Length - 1] == '/')
+    {
+        Length--;
+    }
+
+    CHAR8 *Author = curl_easy_escape(NULLPTR, Config->Author.Data, 0);
+    CHAR8 *Name = curl_easy_escape(NULLPTR, Config->Name.Data, 0);
+    if (Length && Length <= INT32_MAX && Author && Name)
+    {
+        printf("%.*s/package/%s/%s\n", (INT32) Length, Base, Author, Name);
+    }
+    curl_free(Author);
+    curl_free(Name);
+}
+
 INT32 CPMPublishArchive(CSTRING8 Path)
 {
     CPM_CONFIG Config = {0};
@@ -396,6 +415,7 @@ INT32 CPMPublishArchive(CSTRING8 Path)
         if (RecordLocalVersion(&Config))
         {
             puts(GetText(TEXT_PACKAGE_PUBLISHED));
+            PrintPublishedPackageURL(&Config);
         }
         else
         {

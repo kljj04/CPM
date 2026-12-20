@@ -96,12 +96,18 @@ typedef enum
     TEXT_BUILD_Y_N,
     TEXT_RUN_INSTALL_FROM_A_CPM_PROJECT_DIRECTORY,
     TEXT_COULD_NOT_INSTALL_PACKAGE_FILES,
+    TEXT_CANNOT_INSTALL_PROJECT_AS_MODULE,
     TEXT_NO_PACKAGES_INSTALLED,
     TEXT_BUILD_FAILED_PACKAGE_CHANGES_ROLLED_BACK,
     TEXT_BUILD_SKIPPED_KEEPING_PACKAGES_WITHOUT_CHECKING_COMPATIBILITY,
     TEXT_COULD_NOT_UPDATE_DEPENDENCIES_IN_CPM_CFG,
     TEXT_COULD_NOT_RESTORE_THE_PREVIOUS_BUILD_CONFIGURATION,
     TEXT_INSTALLED_PACKAGES_IN_CPM_PACKAGES,
+    TEXT_AVAILABLE_HEADERS,
+    TEXT_REGISTRY_PACKAGE_LOOKUP_FAILED,
+    TEXT_USAGE_CPM_INFO,
+    TEXT_PACKAGE_INFO,
+    TEXT_INFO_DISPLAY_PACKAGE_DETAILS,
     TEXT_DESTINATION_ALREADY_EXISTS,
     TEXT_COULD_NOT_REMOVE,
     TEXT_PACKAGE_COULD_NOT_BE_UNPACKED,
@@ -256,8 +262,8 @@ STATIC CONST CSTRING8 CPMTexts[TEXT_COUNT][TEXT_LANGUAGE_COUNT] = {
     [TEXT_PATH_CANNOT_BE_REPRESENTED_IN_THE_SELECTED_OUTPUT][TEXT_ENGLISH] = "Path cannot be represented in the selected output format: %s\n",
     [TEXT_PATH_CANNOT_BE_REPRESENTED_IN_THE_SELECTED_OUTPUT][TEXT_KOREAN]  = "선택한 출력 형식으로 표현할 수 없는 경로야: %s\n",
 
-    [TEXT_USAGE_CPM_LIST_HEADERS_SOURCES_MAKEFILE_CMAKE][TEXT_ENGLISH] = "Usage: cpm list <headers|sources> [--makefile|--cmake]\n",
-    [TEXT_USAGE_CPM_LIST_HEADERS_SOURCES_MAKEFILE_CMAKE][TEXT_KOREAN]  = "사용법: cpm list <headers|sources> [--makefile|--cmake]\n",
+    [TEXT_USAGE_CPM_LIST_HEADERS_SOURCES_MAKEFILE_CMAKE][TEXT_ENGLISH] = "Usage: cpm list packages [--no-pager]\n       cpm paths <headers|sources> [--makefile|--cmake]\n",
+    [TEXT_USAGE_CPM_LIST_HEADERS_SOURCES_MAKEFILE_CMAKE][TEXT_KOREAN]  = "사용법: cpm list packages [--no-pager]\n        cpm paths <headers|sources> [--makefile|--cmake]\n",
 
     [TEXT_ORIGINAL_BUILD_CONFIGURATION_REMAINS_AT][TEXT_ENGLISH] = "Original build configuration remains at %s\n",
     [TEXT_ORIGINAL_BUILD_CONFIGURATION_REMAINS_AT][TEXT_KOREAN]  = "기존 빌드 설정은 %s에 남아 있습니다.\n",
@@ -292,8 +298,8 @@ STATIC CONST CSTRING8 CPMTexts[TEXT_COUNT][TEXT_LANGUAGE_COUNT] = {
     [TEXT_INVALID_PROJECT_TYPE][TEXT_ENGLISH] = COLOR_ERROR "Error:" ANSI_RESET " Invalid project type.\n",
     [TEXT_INVALID_PROJECT_TYPE][TEXT_KOREAN]  = COLOR_ERROR "오류:" ANSI_RESET " 잘못된 프로젝트 유형입니다.\n",
 
-    [TEXT_BUILD_CONFIGURATION_MAKEFILE_GENERATE_CPMCONF_MK_WITH_I][TEXT_ENGLISH] = "\n" COLOR_SECTION "Build Configuration" ANSI_RESET "\n\n" COLOR_OPTION "1." ANSI_RESET " Makefile " COLOR_DIM "(Generate CPMCONF.mk with -I flags)" ANSI_RESET "\n" COLOR_OPTION "2." ANSI_RESET " Makefile " COLOR_DIM "(Generate CPMCONF.mk with cpm list headers)" ANSI_RESET "\n" COLOR_OPTION "3." ANSI_RESET " CMake " COLOR_DIM "(Generate CPMCONF.cmake with -I flags)" ANSI_RESET "\n" COLOR_OPTION "4." ANSI_RESET " CMake " COLOR_DIM "(Generate CPMCONF.cmake with cpm list headers)" ANSI_RESET "\n" COLOR_OPTION "5." ANSI_RESET " Manual\n\n",
-    [TEXT_BUILD_CONFIGURATION_MAKEFILE_GENERATE_CPMCONF_MK_WITH_I][TEXT_KOREAN]  = "\n" COLOR_SECTION "빌드 설정" ANSI_RESET "\n\n" COLOR_OPTION "1." ANSI_RESET " Makefile " COLOR_DIM "(-I 옵션으로 CPMCONF.mk 생성)" ANSI_RESET "\n" COLOR_OPTION "2." ANSI_RESET " Makefile " COLOR_DIM "(cpm list headers를 사용하는 CPMCONF.mk 생성)" ANSI_RESET "\n" COLOR_OPTION "3." ANSI_RESET " CMake " COLOR_DIM "(경로를 직접 지정한 CPMCONF.cmake 생성)" ANSI_RESET "\n" COLOR_OPTION "4." ANSI_RESET " CMake " COLOR_DIM "(cpm list headers를 사용하는 CPMCONF.cmake 생성)" ANSI_RESET "\n" COLOR_OPTION "5." ANSI_RESET " 수동\n\n",
+    [TEXT_BUILD_CONFIGURATION_MAKEFILE_GENERATE_CPMCONF_MK_WITH_I][TEXT_ENGLISH] = "\n" COLOR_SECTION "Build Configuration" ANSI_RESET "\n\n" COLOR_OPTION "1." ANSI_RESET " Makefile " COLOR_DIM "(Generate CPMCONF.mk with -I flags)" ANSI_RESET "\n" COLOR_OPTION "2." ANSI_RESET " Makefile " COLOR_DIM "(Generate CPMCONF.mk with cpm paths headers)" ANSI_RESET "\n" COLOR_OPTION "3." ANSI_RESET " CMake " COLOR_DIM "(Generate CPMCONF.cmake with -I flags)" ANSI_RESET "\n" COLOR_OPTION "4." ANSI_RESET " CMake " COLOR_DIM "(Generate CPMCONF.cmake with cpm paths headers)" ANSI_RESET "\n" COLOR_OPTION "5." ANSI_RESET " Manual\n\n",
+    [TEXT_BUILD_CONFIGURATION_MAKEFILE_GENERATE_CPMCONF_MK_WITH_I][TEXT_KOREAN]  = "\n" COLOR_SECTION "빌드 설정" ANSI_RESET "\n\n" COLOR_OPTION "1." ANSI_RESET " Makefile " COLOR_DIM "(-I 옵션으로 CPMCONF.mk 생성)" ANSI_RESET "\n" COLOR_OPTION "2." ANSI_RESET " Makefile " COLOR_DIM "(cpm paths headers를 사용하는 CPMCONF.mk 생성)" ANSI_RESET "\n" COLOR_OPTION "3." ANSI_RESET " CMake " COLOR_DIM "(경로를 직접 지정한 CPMCONF.cmake 생성)" ANSI_RESET "\n" COLOR_OPTION "4." ANSI_RESET " CMake " COLOR_DIM "(cpm paths headers를 사용하는 CPMCONF.cmake 생성)" ANSI_RESET "\n" COLOR_OPTION "5." ANSI_RESET " 수동\n\n",
 
     [TEXT_SELECT_BUILD_CONFIGURATION][TEXT_ENGLISH] = "Select build configuration (1-5):",
     [TEXT_SELECT_BUILD_CONFIGURATION][TEXT_KOREAN]  = "빌드 설정 선택 (1-5):",
@@ -367,8 +373,8 @@ STATIC CONST CSTRING8 CPMTexts[TEXT_COUNT][TEXT_LANGUAGE_COUNT] = {
     [TEXT_AUTH_REGISTER_LOG_IN_LOG_OUT_OR_CHECK][TEXT_ENGLISH] = COLOR_INFO "  auth" ANSI_RESET "       Register, log in, log out, or check session\n",
     [TEXT_AUTH_REGISTER_LOG_IN_LOG_OUT_OR_CHECK][TEXT_KOREAN]  = COLOR_INFO "  auth" ANSI_RESET "       가입, 로그인, 로그아웃, 세션 확인\n",
 
-    [TEXT_LIST_LIST_INSTALLED_HEADERS_OR_SOURCES][TEXT_ENGLISH] = COLOR_INFO "  list" ANSI_RESET "       List installed headers or sources\n",
-    [TEXT_LIST_LIST_INSTALLED_HEADERS_OR_SOURCES][TEXT_KOREAN]  = COLOR_INFO "  list" ANSI_RESET "       설치된 헤더 또는 소스 경로 보기\n",
+    [TEXT_LIST_LIST_INSTALLED_HEADERS_OR_SOURCES][TEXT_ENGLISH] = COLOR_INFO "  list" ANSI_RESET "       List public packages\n  paths      List installed headers or sources\n",
+    [TEXT_LIST_LIST_INSTALLED_HEADERS_OR_SOURCES][TEXT_KOREAN]  = COLOR_INFO "  list" ANSI_RESET "       공개 패키지 목록 보기\n  paths      설치된 헤더·소스 경로 보기\n",
 
     [TEXT_PUBLISH_PACK_AND_UPLOAD_THE_CURRENT_PROJECT][TEXT_ENGLISH] = COLOR_INFO "  publish" ANSI_RESET "    Pack and upload the current project\n",
     [TEXT_PUBLISH_PACK_AND_UPLOAD_THE_CURRENT_PROJECT][TEXT_KOREAN]  = COLOR_INFO "  publish" ANSI_RESET "    현재 프로젝트 압축 및 업로드\n",
@@ -454,6 +460,8 @@ STATIC CONST CSTRING8 CPMTexts[TEXT_COUNT][TEXT_LANGUAGE_COUNT] = {
     [TEXT_RUN_INSTALL_FROM_A_CPM_PROJECT_DIRECTORY][TEXT_ENGLISH] = "Run install from a CPM project directory.\n",
     [TEXT_RUN_INSTALL_FROM_A_CPM_PROJECT_DIRECTORY][TEXT_KOREAN]  = "CPM 프로젝트 디렉터리에서 install을 실행해 주세요.\n",
 
+    [TEXT_CANNOT_INSTALL_PROJECT_AS_MODULE][TEXT_ENGLISH] = COLOR_ERROR "Error:" ANSI_RESET " A project cannot be installed as a module.\n",
+    [TEXT_CANNOT_INSTALL_PROJECT_AS_MODULE][TEXT_KOREAN]  = COLOR_ERROR "오류:" ANSI_RESET " 프로젝트는 모듈로 설치할 수 없습니다.\n",
     [TEXT_COULD_NOT_INSTALL_PACKAGE_FILES][TEXT_ENGLISH] = "Could not install package files.\n",
     [TEXT_COULD_NOT_INSTALL_PACKAGE_FILES][TEXT_KOREAN]  = "패키지 파일을 설치할 수 없습니다.\n",
 
@@ -472,6 +480,16 @@ STATIC CONST CSTRING8 CPMTexts[TEXT_COUNT][TEXT_LANGUAGE_COUNT] = {
     [TEXT_COULD_NOT_RESTORE_THE_PREVIOUS_BUILD_CONFIGURATION][TEXT_ENGLISH] = "Could not restore the previous build configuration.\n",
     [TEXT_COULD_NOT_RESTORE_THE_PREVIOUS_BUILD_CONFIGURATION][TEXT_KOREAN]  = "이전 빌드 설정을 복구할 수 없습니다.\n",
 
+    [TEXT_REGISTRY_PACKAGE_LOOKUP_FAILED][TEXT_ENGLISH] = "Could not look up the package or UID (HTTP %ld).\n",
+    [TEXT_REGISTRY_PACKAGE_LOOKUP_FAILED][TEXT_KOREAN] = "패키지 또는 UID를 조회하지 못했습니다 (HTTP %ld).\n",
+    [TEXT_USAGE_CPM_INFO][TEXT_ENGLISH] = "Usage: cpm info UID/name[/version]\n",
+    [TEXT_USAGE_CPM_INFO][TEXT_KOREAN] = "사용법: cpm info UID/이름[/버전]\n",
+    [TEXT_PACKAGE_INFO][TEXT_ENGLISH] = "%s\nType: %s\nDownloads: %s\nDescription: %s\n",
+    [TEXT_PACKAGE_INFO][TEXT_KOREAN] = "%s\n유형: %s\n다운로드: %s\n설명: %s\n",
+    [TEXT_INFO_DISPLAY_PACKAGE_DETAILS][TEXT_ENGLISH] = "  info       Show details for UID/name/version\n",
+    [TEXT_INFO_DISPLAY_PACKAGE_DETAILS][TEXT_KOREAN] = "  info       UID/이름/버전의 패키지 정보 표시\n",
+    [TEXT_AVAILABLE_HEADERS][TEXT_ENGLISH] = "Available Headers:",
+    [TEXT_AVAILABLE_HEADERS][TEXT_KOREAN]  = "사용 가능한 헤더:",
     [TEXT_INSTALLED_PACKAGES_IN_CPM_PACKAGES][TEXT_ENGLISH] = COLOR_SUCCESS "Installed packages in CPM_PACKAGES." ANSI_RESET,
     [TEXT_INSTALLED_PACKAGES_IN_CPM_PACKAGES][TEXT_KOREAN]  = COLOR_SUCCESS "CPM_PACKAGES에 패키지를 설치했습니다." ANSI_RESET,
 
@@ -487,11 +505,11 @@ STATIC CONST CSTRING8 CPMTexts[TEXT_COUNT][TEXT_LANGUAGE_COUNT] = {
     [TEXT_CLONED_INTO][TEXT_ENGLISH] = COLOR_SUCCESS "Cloned into %s\n" ANSI_RESET,
     [TEXT_CLONED_INTO][TEXT_KOREAN]  = COLOR_SUCCESS "%s에 패키지를 복제했습니다.\n" ANSI_RESET,
 
-    [TEXT_USE_AUTHOR_PACKAGE_MAJOR_MINOR_PATCH][TEXT_ENGLISH] = "Use <author>/<package>/<major.minor.patch>.\n",
-    [TEXT_USE_AUTHOR_PACKAGE_MAJOR_MINOR_PATCH][TEXT_KOREAN]  = "<저자>/<패키지>/<major.minor.patch> 형식으로 입력해 주세요.\n",
+    [TEXT_USE_AUTHOR_PACKAGE_MAJOR_MINOR_PATCH][TEXT_ENGLISH] = "Use UID/<package>/<major.minor.patch>.\n",
+    [TEXT_USE_AUTHOR_PACKAGE_MAJOR_MINOR_PATCH][TEXT_KOREAN]  = "UID/<패키지>/<major.minor.patch> 형식으로 입력해 주세요.\n",
 
-    [TEXT_USAGE_CPM_REMOVE_AUTHOR_PACKAGE][TEXT_ENGLISH] = "Usage: cpm remove <author>/<package>\n",
-    [TEXT_USAGE_CPM_REMOVE_AUTHOR_PACKAGE][TEXT_KOREAN]  = "사용법: cpm remove <저자>/<패키지>\n",
+    [TEXT_USAGE_CPM_REMOVE_AUTHOR_PACKAGE][TEXT_ENGLISH] = "Usage: cpm remove UID/<package>\n",
+    [TEXT_USAGE_CPM_REMOVE_AUTHOR_PACKAGE][TEXT_KOREAN]  = "사용법: cpm remove UID/<패키지>\n",
 
     [TEXT_RUN_REMOVE_FROM_A_CPM_PROJECT_DIRECTORY][TEXT_ENGLISH] = "Run remove from a CPM project directory.\n",
     [TEXT_RUN_REMOVE_FROM_A_CPM_PROJECT_DIRECTORY][TEXT_KOREAN]  = "CPM 프로젝트 디렉터리에서 remove를 실행해 주세요.\n",
@@ -577,8 +595,8 @@ STATIC CONST CSTRING8 CPMTexts[TEXT_COUNT][TEXT_LANGUAGE_COUNT] = {
     [TEXT_PUBLISH_VERSION_CONFLICT][TEXT_ENGLISH] = COLOR_ERROR "Error:" ANSI_RESET " %s is already published. Update Version in CPM.cfg before publishing.\n",
     [TEXT_PUBLISH_VERSION_CONFLICT][TEXT_KOREAN]  = COLOR_ERROR "오류:" ANSI_RESET " %s 버전은 이미 배포되었습니다. CPM.cfg의 Version을 변경해 주세요.\n",
 
-    [TEXT_USAGE_CPM_UNPUBLISH][TEXT_ENGLISH] = COLOR_INFO "Usage:" ANSI_RESET " cpm unpublish <author/name/version>\n",
-    [TEXT_USAGE_CPM_UNPUBLISH][TEXT_KOREAN]  = COLOR_INFO "사용법:" ANSI_RESET " cpm unpublish <저자/이름/버전>\n",
+    [TEXT_USAGE_CPM_UNPUBLISH][TEXT_ENGLISH] = COLOR_INFO "Usage:" ANSI_RESET " cpm unpublish UID/name/version\n",
+    [TEXT_USAGE_CPM_UNPUBLISH][TEXT_KOREAN]  = COLOR_INFO "사용법:" ANSI_RESET " cpm unpublish UID/이름/버전\n",
 
     [TEXT_UNPUBLISHED_PACKAGE][TEXT_ENGLISH] = COLOR_SUCCESS "Unpublished:" ANSI_RESET " %s\n",
     [TEXT_UNPUBLISHED_PACKAGE][TEXT_KOREAN]  = COLOR_SUCCESS "배포 삭제 완료:" ANSI_RESET " %s\n",
