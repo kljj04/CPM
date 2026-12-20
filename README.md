@@ -24,6 +24,19 @@ A package reference uses `nickname/name/version` and preserves the case of the r
 - After downloading dependencies, CPM warns about duplicate header names. When a build command is configured, CPM runs a test build and rolls back the install if the build fails. Use `--check-build` to require a build check or to recheck unchanged dependencies.
 - `cpm clone nickname/name/version` extracts a complete package into a new directory.
 - `cpm remove nickname/name` removes an installed dependency from the current project.
+- `cpm update` upgrades all direct dependencies to their latest published versions. Use `cpm update nickname/name` to upgrade just one. CPM resolves indirect dependencies against the resulting requirements.
+
+## Install a command globally
+
+A Project or Both package can declare a relative executable path:
+
+```ini
+[Install]
+Binary = Build/Binaries/my-tool
+```
+
+Run `cpm install -g nickname/name` to build and install the executable for the current user. On Linux, CPM copies it to `~/.local/bin`; on Windows, it uses `%USERPROFILE%\.cpm\bin` and expects an `.exe`. The destination directory must be on your `PATH` to invoke the command from any directory. CPM runs the package's configured build command and refuses to overwrite an existing executable.
+
 
 ## Build integration
 

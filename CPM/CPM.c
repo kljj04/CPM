@@ -51,6 +51,27 @@ INT32 Main(INT32 ArgC, CHAR8 **ArgV)
         return CPM_USAGE;
     }
 
+    if (strcmp(ArgV[1], "update") == 0)
+    {
+        if (ArgC <= 3)
+        {
+            return CPMUpdate(ArgC == 3 ? ArgV[2] : NULLPTR);
+        }
+        fputs(GetText(TEXT_USAGE_CPM_UPDATE), stderr);
+        return CPM_USAGE;
+    }
+
+    if (strcmp(ArgV[1], "install") == 0 && ArgC >= 3 &&
+        (strcmp(ArgV[2], "-g") == 0 || (ArgC == 4 && strcmp(ArgV[3], "-g") == 0)))
+    {
+        if (ArgC == 4)
+        {
+            return CPMInstallGlobal(strcmp(ArgV[2], "-g") == 0 ? ArgV[3] : ArgV[2]);
+        }
+        fputs(GetText(TEXT_USAGE_CPM_GLOBAL_INSTALL), stderr);
+        return CPM_USAGE;
+    }
+
     if (strcmp(ArgV[1], "install") == 0)
     {
         if (ArgC == 3 && strcmp(ArgV[2], "--check-build") == 0)

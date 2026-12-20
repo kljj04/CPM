@@ -1044,7 +1044,7 @@ STATIC BOOLEAN CheckDependencyCycles(CONST CPM_PACKAGE_PLAN *Plan)
     return TRUE;
 }
 
-STATIC BOOLEAN ResolvePlan(CPM_PACKAGE_PLAN *Plan, CONST CPM_PACKAGE_ID *Requested, CONST CPM_INI *Project, CONST CPM_INI *Lock)
+STATIC BOOLEAN ResolvePlan(CPM_PACKAGE_PLAN *Plan, CONST CPM_PACKAGE_ID *Requested, CONST CPM_INI *Project, CONST CPM_INI *Lock, BOOLEAN Updating)
 {
     for (USIZE Attempt = 0; Attempt < CPM_MAX_PACKAGES; Attempt++)
     {
@@ -1064,6 +1064,11 @@ STATIC BOOLEAN ResolvePlan(CPM_PACKAGE_PLAN *Plan, CONST CPM_PACKAGE_ID *Request
                 if (!Node->Active || Node->Skip)
                 {
                     continue;
+                }
+                if (Updating && HasConflict(Node))
+                {
+                    fprintf(stderr, GetText(TEXT_VERSION_CONFLICT), Node->Id.Author, Node->Id.Name);
+                    return FALSE;
                 }
                 if (Node->File && !Node->Override && (HasConflict(Node) || !MatchesVersion(Node, Node->Id.Version)))
                 {
@@ -1287,13 +1292,87 @@ STATIC BOOLEAN CheckInstalledSymbols(CONST CPM_INI *Project, BOOLEAN Required)
     return TRUE;
 }
 
-STATIC INT32 InstallPackages(CONST CPM_PACKAGE_ID *Requested, BOOLEAN CheckBuild)
+STATIC BOOLEAN SelectLatestUpdates(CPM_INI *Project, CONST CPM_PACKAGE_ID *Only, BOOLEAN *Changed)
+{
+    BOOLEAN Found = FALSE;
+    for (USIZE Index = 0; Index < Project->Count; Index++)
+    {
+        CPM_INI_ENTRY *Entry = &Project->Entries[Index];
+        if (strcmp(Entry->Section.Data, "Dependencies") != 0)
+        {
+            continue;
+        }
+        CHAR8 Identity[214];
+        INT32 Length = snprintf(Identity, sizeof(Identity), "%s/0.0.0", Entry->Key.Data);
+        CPM_PACKAGE_ID Id = {0};
+        if (Length < 0 || (USIZE) Length >= sizeof(Identity) || !ReadIdentity(Identity, &Id) || !SafeIdentity(&Id))
+        {
+            return FALSE;
+        }
+        if (Only && (strcmp(Only->Author, Id.Author) != 0 || strcmp(Only->Name, Id.Name) != 0))
+        {
+            continue;
+        }
+
+        Found = TRUE;
+        FILE *Versions = DownloadRoute(&Id, NULLPTR);
+        if (!Versions)
+        {
+            return FALSE;
+        }
+        CHAR8 Latest[101] = {0}, Line[128];
+        while (fgets(Line, sizeof(Line), Versions))
+        {
+            USIZE Size = strcspn(Line, "\r\n");
+            Line[Size] = '\0';
+            CPM_VERSION Version;
+            if (ValidName(Line, Size) && CPMVersionParse(Line, &Version) &&
+                (!*Latest || CompareVersions(Line, Latest) > 0))
+            {
+                strcpy(Latest, Line);
+            }
+        }
+        BOOLEAN Valid = !ferror(Versions) && *Latest;
+        fclose(Versions);
+        if (!Valid)
+        {
+            return FALSE;
+        }
+        if (strcmp(Entry->Value.Data, Latest) != 0)
+        {
+            CPM_STRING Version = {0};
+            if (!CPStringAppend(&Version, Latest))
+            {
+                CPStringFree(&Version);
+                return FALSE;
+            }
+            CPStringFree(&Entry->Value);
+            Entry->Value = Version;
+            *Changed = TRUE;
+        }
+    }
+    if (!Found && Only)
+    {
+        fprintf(stderr, GetText(TEXT_PACKAGE_IS_NOT_INSTALLED_OR_DECLARED), Only->Name);
+        return FALSE;
+    }
+    return TRUE;
+}
+
+STATIC INT32 InstallPackages(CONST CPM_PACKAGE_ID *Requested, BOOLEAN CheckBuild, BOOLEAN Updating, CONST CPM_PACKAGE_ID *Only, BOOLEAN SkipBuild)
 {
     CPM_INI Project = {0};
     if (CPMIniLoad(&Project, "CPM.cfg", NULLPTR) != CPM_INI_OK || !EnsureDirectory("CPM_PACKAGES"))
     {
         CPMIniFree(&Project);
         fputs(GetText(TEXT_RUN_INSTALL_FROM_A_CPM_PROJECT_DIRECTORY), stderr);
+        return CPM_ERROR;
+    }
+
+    BOOLEAN Changed = FALSE;
+    if (Updating && !SelectLatestUpdates(&Project, Only, &Changed))
+    {
+        CPMIniFree(&Project);
         return CPM_ERROR;
     }
 
@@ -1305,7 +1384,7 @@ STATIC INT32 InstallPackages(CONST CPM_PACKAGE_ID *Requested, BOOLEAN CheckBuild
     }
 
     CPM_INI Lock = {0};
-    if ((CPFileExists(CPM_LOCK_PATH) || CPDirectoryExists(CPM_LOCK_PATH)) &&
+    if ((!Updating || Only) && (CPFileExists(CPM_LOCK_PATH) || CPDirectoryExists(CPM_LOCK_PATH)) &&
         CPMIniLoad(&Lock, CPM_LOCK_PATH, NULLPTR) != CPM_INI_OK)
     {
         fputs(GetText(TEXT_CANNOT_READ_PACKAGE_LOCK), stderr);
@@ -1317,7 +1396,7 @@ STATIC INT32 InstallPackages(CONST CPM_PACKAGE_ID *Requested, BOOLEAN CheckBuild
 
     Plan->LastConflict = -1;
     INT32 Result       = CPM_ERROR;
-    while (ResolvePlan(Plan, Requested, &Project, &Lock))
+    while (ResolvePlan(Plan, Requested, &Project, &Lock, Updating))
     {
         BOOLEAN Staged  = TRUE;
         USIZE   Changes = 0;
@@ -1364,7 +1443,7 @@ STATIC INT32 InstallPackages(CONST CPM_PACKAGE_ID *Requested, BOOLEAN CheckBuild
             break;
         }
 
-        if (!CheckInstalledSymbols(&Project, CheckBuild))
+        if (!SkipBuild && !CheckInstalledSymbols(&Project, CheckBuild))
         {
             BOOLEAN RestoredConfig = CPMFinishExplicitConfig(&BuildConfig, &BuildBackup, HadBuildConfig, FALSE);
             CPStringFree(&BuildConfig);
@@ -1374,7 +1453,7 @@ STATIC INT32 InstallPackages(CONST CPM_PACKAGE_ID *Requested, BOOLEAN CheckBuild
                 break;
             }
             fputs(GetText(TEXT_BUILD_FAILED_PACKAGE_CHANGES_ROLLED_BACK), stderr);
-            if (CheckBuild || Plan->LastConflict < 0 || !ChooseVersion(Plan, &Plan->Nodes[Plan->LastConflict], TRUE))
+            if (Updating || CheckBuild || Plan->LastConflict < 0 || !ChooseVersion(Plan, &Plan->Nodes[Plan->LastConflict], TRUE))
             {
                 break;
             }
@@ -1382,7 +1461,8 @@ STATIC INT32 InstallPackages(CONST CPM_PACKAGE_ID *Requested, BOOLEAN CheckBuild
         }
 
         CONST CPM_PACKAGE_NODE *Root = &Plan->Nodes[0];
-        if (Requested && Root->Installed && !CPMRecordDependency(Root->Id.Author, Root->Id.Name, Root->Id.Version))
+        if ((Updating && Changed && !CPMRecordUpdatedDependencies(&Project)) ||
+            (Requested && Root->Installed && !CPMRecordDependency(Root->Id.Author, Root->Id.Name, Root->Id.Version)))
         {
             fputs(GetText(TEXT_COULD_NOT_UPDATE_DEPENDENCIES_IN_CPM_CFG), stderr);
             if (!CPMFinishExplicitConfig(&BuildConfig, &BuildBackup, HadBuildConfig, FALSE))
@@ -1637,7 +1717,7 @@ INT32 CPMPackage(CSTRING8 Identity, BOOLEAN Clone, BOOLEAN CheckBuild)
 {
     if (!Identity && !Clone)
     {
-        return InstallPackages(NULLPTR, CheckBuild);
+        return InstallPackages(NULLPTR, CheckBuild, FALSE, NULLPTR, FALSE);
     }
     CPM_PACKAGE_ID Id = {0};
     CSTRING8 Separator = Identity ? strchr(Identity, '/') : NULLPTR;
@@ -1647,7 +1727,176 @@ INT32 CPMPackage(CSTRING8 Identity, BOOLEAN Clone, BOOLEAN CheckBuild)
     {
         return Status;
     }
-    return Clone ? ClonePackage(&Id) : InstallPackages(&Id, CheckBuild);
+    return Clone ? ClonePackage(&Id) : InstallPackages(&Id, CheckBuild, FALSE, NULLPTR, FALSE);
+}
+
+STATIC BOOLEAN CopyGlobalExecutable(CSTRING8 Source, CSTRING8 Destination)
+{
+#ifdef _WIN32
+    DWORD Attributes = GetFileAttributesA(Source);
+    if (Attributes == INVALID_FILE_ATTRIBUTES || (Attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)))
+    {
+        return FALSE;
+    }
+#else
+    struct stat Info;
+    if (lstat(Source, &Info) != 0 || !S_ISREG(Info.st_mode) || !(Info.st_mode & 0111))
+    {
+        return FALSE;
+    }
+#endif
+    FILE *Input = fopen(Source, "rb");
+    if (!Input)
+    {
+        return FALSE;
+    }
+    FILE *Output = fopen(Destination, "wbx");
+    if (!Output)
+    {
+        fclose(Input);
+        return FALSE;
+    }
+
+    BOOLEAN Result = TRUE;
+    CHAR8 Buffer[8192];
+    USIZE Count;
+    while (Result && (Count = fread(Buffer, 1, sizeof(Buffer), Input)) != 0)
+    {
+        Result = fwrite(Buffer, 1, Count, Output) == Count;
+    }
+    Result = Result && !ferror(Input);
+#ifndef _WIN32
+    Result = Result && fchmod(fileno(Output), 0755) == 0;
+#endif
+    fclose(Input);
+    Result = fclose(Output) == 0 && Result;
+    if (!Result)
+    {
+        remove(Destination);
+    }
+    return Result;
+}
+
+INT32 CPMInstallGlobal(CSTRING8 Identity)
+{
+    CPM_PACKAGE_ID Id = {0};
+    CSTRING8 Slash = Identity ? strchr(Identity, '/') : NULLPTR;
+    INT32 Result = Slash && !strchr(Slash + 1, '/') ? ResolveLatestInstall(Identity, &Id) :
+                   CPMResolveIdentity(Identity, FALSE, &Id);
+    if (Result != CPM_SUCCESS)
+    {
+        return Result;
+    }
+
+    CHAR8 Receipt[33];
+    FILE *Archive = DownloadRoute(&Id, Receipt);
+    if (!Archive)
+    {
+        return CPM_ERROR;
+    }
+    CPM_INI Ini = {0};
+    BOOLEAN Valid = ReadManifest(Archive, &Ini);
+    CSTRING8 Binary = CPMIniGet(&Ini, "Install", "Binary");
+    CSTRING8 Type = CPMIniGet(&Ini, "Package", "Type");
+    CSTRING8 Author = CPMIniGet(&Ini, "Package", "Author");
+    CSTRING8 Package = CPMIniGet(&Ini, "Package", "Name");
+    CSTRING8 Version = CPMIniGet(&Ini, "Package", "Version");
+    const char *Base = Binary ? strrchr(Binary, '/') : NULLPTR;
+    Base = Base ? Base + 1 : Binary;
+    Valid = Valid && Type && (strcmp(Type, "Project") == 0 || strcmp(Type, "Both") == 0) &&
+            Author && Package && Version && strcmp(Author, Id.Author) == 0 &&
+            strcmp(Package, Id.Name) == 0 && strcmp(Version, Id.Version) == 0 &&
+            SafeArchivePath(Binary) && Base && ValidName(Base, strlen(Base));
+#ifdef _WIN32
+    Valid = Valid && strlen(Base) > 4 && strcmp(Base + strlen(Base) - 4, ".exe") == 0;
+#endif
+    if (!Valid)
+    {
+        fputs(GetText(TEXT_GLOBAL_BINARY_NOT_DECLARED), stderr);
+        CPMIniFree(&Ini);
+        fclose(Archive);
+        return CPM_ERROR;
+    }
+
+    CSTRING8 Home = CPUserDirectory();
+    CPM_STRING Work = {0}, Stage = {0}, Bin = {0}, Destination = {0};
+    BOOLEAN Ready = Home && *Home && JoinPath(&Work, Home, ".cpm") && EnsureDirectory(Work.Data) &&
+                    JoinPath(&Stage, Work.Data, ".global-build");
+#ifdef _WIN32
+    Ready = Ready && CPStringAppend(&Bin, Work.Data);
+#else
+    Ready = Ready && JoinPath(&Bin, Home, ".local") && CPCreateDirectory(Bin.Data) == 0 && CPDirectoryExists(Bin.Data);
+#endif
+    Ready = Ready && CPStringAppend(&Bin, "/bin") && CPCreateDirectory(Bin.Data) == 0 && CPDirectoryExists(Bin.Data) &&
+            JoinPath(&Destination, Bin.Data, Base);
+    if (Ready && Exists(Destination.Data))
+    {
+        fprintf(stderr, GetText(TEXT_GLOBAL_BINARY_ALREADY_EXISTS), Destination.Data);
+        Ready = FALSE;
+    }
+#ifdef _WIN32
+    CHAR8 *Previous = _getcwd(NULLPTR, 0);
+#else
+    CHAR8 *Previous = getcwd(NULLPTR, 0);
+#endif
+    BOOLEAN Staged = Ready && Previous && CreateStage(Stage.Data);
+#ifdef _WIN32
+    BOOLEAN Entered = Staged && _chdir(Stage.Data) == 0;
+#else
+    BOOLEAN Entered = Staged && chdir(Stage.Data) == 0;
+#endif
+    BOOLEAN Installed = FALSE;
+    if (Entered)
+    {
+        BOOLEAN Extracted = ExtractPackage(Archive, ".", NULLPTR);
+        BOOLEAN Dependencies = FALSE;
+        for (USIZE Index = 0; Index < Ini.Count; Index++)
+        {
+            Dependencies |= strcmp(Ini.Entries[Index].Section.Data, "Dependencies") == 0;
+        }
+        Installed = Extracted && (!Dependencies || InstallPackages(NULLPTR, FALSE, FALSE, NULLPTR, TRUE) == CPM_SUCCESS) &&
+                    CPMBuild() == CPM_SUCCESS && CopyGlobalExecutable(Binary, Destination.Data);
+    }
+#ifdef _WIN32
+    BOOLEAN Restored = !Entered || _chdir(Previous) == 0;
+#else
+    BOOLEAN Restored = !Entered || chdir(Previous) == 0;
+#endif
+    free(Previous);
+    if (Staged && Restored && !RemoveTree(Stage.Data))
+    {
+        fprintf(stderr, GetText(TEXT_COULD_NOT_REMOVE), Stage.Data);
+    }
+    if (Installed)
+    {
+        ConfirmDownload(Receipt);
+        printf(GetText(TEXT_GLOBAL_BINARY_INSTALLED), Destination.Data);
+    }
+    else
+    {
+        fputs(GetText(TEXT_GLOBAL_INSTALL_FAILED), stderr);
+    }
+    CPStringFree(&Destination);
+    CPStringFree(&Bin);
+    CPStringFree(&Stage);
+    CPStringFree(&Work);
+    CPMIniFree(&Ini);
+    fclose(Archive);
+    return Installed && Restored ? CPM_SUCCESS : CPM_ERROR;
+}
+
+INT32 CPMUpdate(CSTRING8 Identity)
+{
+    CPM_PACKAGE_ID Id = {0};
+    if (Identity)
+    {
+        INT32 Status = CPMResolveIdentity(Identity, TRUE, &Id);
+        if (Status != CPM_SUCCESS)
+        {
+            return Status;
+        }
+    }
+    return InstallPackages(NULLPTR, FALSE, TRUE, Identity ? &Id : NULLPTR, FALSE);
 }
 
 INT32 CPMRemove(CSTRING8 Identity)

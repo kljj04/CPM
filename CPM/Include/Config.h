@@ -70,3 +70,5 @@ BOOLEAN CPMPathsParse(CPM_PATH_LIST *Paths, CSTRING8 Text);
 VOID    CPMPathsFree(CPM_PATH_LIST *Paths);
 
 BOOLEAN CPMRecordDependency(CSTRING8 Author, CSTRING8 Name, CSTRING8 Version);
+
+BOOLEAN CPMRecordUpdatedDependencies(CONST CPM_INI *Project);

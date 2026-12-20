@@ -421,9 +421,8 @@ BOOLEAN CPMVersionParse(CSTRING8 Text, CPM_VERSION *Version)
     return TRUE;
 }
 
-BOOLEAN CPMRecordDependency(CSTRING8 Author, CSTRING8 Name, CSTRING8 Version)
+STATIC BOOLEAN RecordDependencyAt(CSTRING8 Path, CSTRING8 Author, CSTRING8 Name, CSTRING8 Version)
 {
-    CSTRING8 Path      = "CPM.cfg";
     CSTRING8 Temporary = "CPM.cfg.install.tmp";
     CHAR8    Key[204];
     INT32    KeyLength = snprintf(Key, sizeof(Key), "%s/%s", Author, Name);
@@ -514,4 +513,62 @@ BOOLEAN CPMRecordDependency(CSTRING8 Author, CSTRING8 Name, CSTRING8 Version)
         return FALSE;
     }
     return TRUE;
+}
+
+BOOLEAN CPMRecordDependency(CSTRING8 Author, CSTRING8 Name, CSTRING8 Version)
+{
+    return RecordDependencyAt("CPM.cfg", Author, Name, Version);
+}
+
+BOOLEAN CPMRecordUpdatedDependencies(CONST CPM_INI *Project)
+{
+    CSTRING8 Stage = "CPM.cfg.update.tmp";
+    FILE *Source = fopen("CPM.cfg", "rb");
+    if (!Source)
+    {
+        return FALSE;
+    }
+    FILE *Output = fopen(Stage, "wbx");
+    if (!Output)
+    {
+        fclose(Source);
+        return FALSE;
+    }
+
+    BOOLEAN Result = TRUE;
+    CHAR8 Buffer[8192];
+    USIZE Count;
+    while (Result && (Count = fread(Buffer, 1, sizeof(Buffer), Source)) != 0)
+    {
+        Result = fwrite(Buffer, 1, Count, Output) == Count;
+    }
+    Result = !ferror(Source) && Result;
+    fclose(Source);
+    Result = fclose(Output) == 0 && Result;
+
+    for (USIZE Index = 0; Result && Index < Project->Count; Index++)
+    {
+        CONST CPM_INI_ENTRY *Entry = &Project->Entries[Index];
+        if (strcmp(Entry->Section.Data, "Dependencies") != 0)
+        {
+            continue;
+        }
+        CSTRING8 Slash = strchr(Entry->Key.Data, '/');
+        CHAR8 Author[101];
+        if (!Slash || Slash - Entry->Key.Data >= (INTN) sizeof(Author))
+        {
+            Result = FALSE;
+            break;
+        }
+        USIZE Length = (USIZE) (Slash - Entry->Key.Data);
+        memcpy(Author, Entry->Key.Data, Length);
+        Author[Length] = '\0';
+        Result = RecordDependencyAt(Stage, Author, Slash + 1, Entry->Value.Data);
+    }
+    Result = Result && CPReplaceFile(Stage, "CPM.cfg");
+    if (!Result)
+    {
+        remove(Stage);
+    }
+    return Result;
 }
