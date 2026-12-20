@@ -18,3 +18,5 @@ BOOLEAN CPMUpdateExplicitConfig(CPM_STRING *Path, CPM_STRING *Backup, BOOLEAN *H
 BOOLEAN CPMFinishExplicitConfig(CONST CPM_STRING *Path, CONST CPM_STRING *Backup, BOOLEAN HadOriginal, BOOLEAN Keep);
 
 VOID CPMPrintAvailableHeaders(VOID);
+
+VOID CPMWarnHeaderConflicts(VOID);

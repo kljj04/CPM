@@ -54,7 +54,7 @@ typedef struct
     INTN             LastConflict;
 } CPM_PACKAGE_PLAN;
 
-INT32 CPMPackage(CSTRING8 Identity, BOOLEAN Clone);
+INT32 CPMPackage(CSTRING8 Identity, BOOLEAN Clone, BOOLEAN CheckBuild);
 
 INT32 CPMRemove(CSTRING8 Identity);
 

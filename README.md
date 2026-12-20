@@ -21,6 +21,7 @@ A package reference uses `nickname/name/version` and preserves the case of the r
 
 - `cpm list packages [--no-pager]` lists public packages.
 - `cpm install` restores dependencies already declared in `CPM.cfg`.
+- After downloading dependencies, CPM warns about duplicate header names. When a build command is configured, CPM runs a test build and rolls back the install if the build fails. Use `--check-build` to require a build check or to recheck unchanged dependencies.
 - `cpm clone nickname/name/version` extracts a complete package into a new directory.
 - `cpm remove nickname/name` removes an installed dependency from the current project.
 

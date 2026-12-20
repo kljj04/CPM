@@ -303,6 +303,70 @@ STATIC BOOLEAN PrintablePath(CSTRING8 Path, LIST_FORMAT Format)
     return TRUE;
 }
 
+VOID CPMWarnHeaderConflicts(VOID)
+{
+    puts(GetText(TEXT_CHECKING_HEADER_CONFLICTS));
+    BOOLEAN Conflict = FALSE;
+    LIST_PATHS Roots = {0}, Providers = {0};
+    BOOLEAN Result = GatherInstalled(&Roots, "CPM_PACKAGES", TRUE, 0);
+    if (Roots.Count)
+    {
+        qsort(Roots.Items, Roots.Count, sizeof(*Roots.Items), ComparePaths);
+    }
+    for (USIZE Index = 0; Result && Index < Roots.Count; Index++)
+    {
+        CSTRING8 Root = Roots.Items[Index].Data;
+        if (Index && strcmp(Root, Roots.Items[Index - 1].Data) == 0)
+        {
+            continue;
+        }
+        LIST_PATHS Headers = {0};
+        Result = GatherFiles(&Headers, Root, 0, strlen(Root) + 1);
+        for (USIZE Header = 0; Result && Header < Headers.Count; Header++)
+        {
+            CSTRING8 Name = Headers.Items[Header].Data;
+            if (!PrintablePath(Name, LIST_PLAIN) || !PrintablePath(Root, LIST_PLAIN))
+            {
+                continue;
+            }
+
+            CPM_STRING Entry = {0};
+            Result = CPStringAppend(&Entry, Name) && CPStringAppend(&Entry, "\t") &&
+                     CPStringAppend(&Entry, Root) && AddPath(&Providers, Entry.Data);
+            CPStringFree(&Entry);
+        }
+        FreePaths(&Headers);
+    }
+
+    if (Result && Providers.Count > 1)
+    {
+        qsort(Providers.Items, Providers.Count, sizeof(*Providers.Items), ComparePaths);
+        for (USIZE Index = 1; Index < Providers.Count; Index++)
+        {
+            CSTRING8 First = Providers.Items[Index - 1].Data;
+            CSTRING8 Second = Providers.Items[Index].Data;
+            CSTRING8 FirstRoot = strchr(First, '\t');
+            CSTRING8 SecondRoot = strchr(Second, '\t');
+            USIZE Length = (USIZE) (FirstRoot - First);
+            if (Length == (USIZE) (SecondRoot - Second) && memcmp(First, Second, Length) == 0)
+            {
+                Conflict = TRUE;
+                fprintf(stderr, GetText(TEXT_HEADER_NAME_CONFLICT), (INT32) Length, First, FirstRoot + 1, SecondRoot + 1);
+            }
+        }
+    }
+    if (!Result)
+    {
+        fputs(GetText(TEXT_HEADER_CHECK_INCOMPLETE), stderr);
+    }
+    else if (!Conflict)
+    {
+        puts(GetText(TEXT_HEADER_CHECK_PASSED));
+    }
+    FreePaths(&Providers);
+    FreePaths(&Roots);
+}
+
 VOID CPMPrintAvailableHeaders(VOID)
 {
     LIST_PATHS Roots = {0}, Headers = {0};

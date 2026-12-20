@@ -51,9 +51,21 @@ INT32 Main(INT32 ArgC, CHAR8 **ArgV)
         return CPM_USAGE;
     }
 
+    if (strcmp(ArgV[1], "install") == 0)
+    {
+        if (ArgC == 3 && strcmp(ArgV[2], "--check-build") == 0)
+        {
+            return CPMPackage(NULLPTR, FALSE, TRUE);
+        }
+        if (ArgC == 4 && strcmp(ArgV[3], "--check-build") == 0)
+        {
+            return CPMPackage(ArgV[2], FALSE, TRUE);
+        }
+    }
+
     if (ArgC == 2 && strcmp(ArgV[1], "install") == 0)
     {
-        return CPMPackage(NULLPTR, FALSE);
+        return CPMPackage(NULLPTR, FALSE, FALSE);
     }
     if (strcmp(ArgV[1], "info") == 0)
     {
@@ -75,7 +87,7 @@ INT32 Main(INT32 ArgC, CHAR8 **ArgV)
 
     if (ArgC == 3 && (strcmp(ArgV[1], "install") == 0 || strcmp(ArgV[1], "clone") == 0))
     {
-        return CPMPackage(ArgV[2], strcmp(ArgV[1], "clone") == 0);
+        return CPMPackage(ArgV[2], strcmp(ArgV[1], "clone") == 0, FALSE);
     }
 
     if (ArgC >= 2 && strcmp(ArgV[1], "auth") == 0)

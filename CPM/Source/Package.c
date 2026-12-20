@@ -1087,16 +1087,29 @@ STATIC BOOLEAN FinishPlan(CPM_PACKAGE_PLAN *Plan, BOOLEAN Keep)
     return Result;
 }
 
-STATIC BOOLEAN ReadBuildChoice(VOID)
+STATIC BOOLEAN CheckInstalledSymbols(CONST CPM_INI *Project, BOOLEAN Required)
 {
-    CPM_STRING Input = {0};
-    fputs(GetText(TEXT_BUILD_Y_N), stdout);
-    BOOLEAN Build = CPReadLine(&Input) && (strcmp(Input.Data, "y") == 0 || strcmp(Input.Data, "Y") == 0);
-    CPStringFree(&Input);
-    return Build;
+    CSTRING8 Command = CPMIniGet(Project, "Build", "Command");
+    CSTRING8 System = CPMIniGet(Project, "Build", "System");
+    CSTRING8 Type = CPMIniGet(Project, "Package", "Type");
+    if (!Command || !*Command || !System || (strcmp(System, "Makefile") != 0 && strcmp(System, "CMake") != 0) ||
+        (Type && strcmp(Type, "Module") == 0))
+    {
+        fputs(GetText(TEXT_SYMBOL_CHECK_SKIPPED), stderr);
+        return !Required;
+    }
+    puts(GetText(TEXT_CHECKING_SYMBOL_CONFLICTS));
+    fflush(stdout);
+    if (CPMBuild() != CPM_SUCCESS)
+    {
+        fputs(GetText(TEXT_SYMBOL_CHECK_FAILED), stderr);
+        return FALSE;
+    }
+    puts(GetText(TEXT_SYMBOL_CHECK_PASSED));
+    return TRUE;
 }
 
-STATIC INT32 InstallPackages(CONST CPM_PACKAGE_ID *Requested)
+STATIC INT32 InstallPackages(CONST CPM_PACKAGE_ID *Requested, BOOLEAN CheckBuild)
 {
     CPM_INI Project = {0};
     if (CPMIniLoad(&Project, "CPM.cfg", NULLPTR) != CPM_INI_OK || !EnsureDirectory("CPM_PACKAGES"))
@@ -1138,8 +1151,13 @@ STATIC INT32 InstallPackages(CONST CPM_PACKAGE_ID *Requested)
             FinishPlan(Plan, FALSE);
             break;
         }
+        CPMWarnHeaderConflicts();
         if (!Changes)
         {
+            if (CheckBuild && !CheckInstalledSymbols(&Project, TRUE))
+            {
+                break;
+            }
             puts(GetText(TEXT_NO_PACKAGES_INSTALLED));
             CPMPrintAvailableHeaders();
             Result = CPM_SUCCESS;
@@ -1156,9 +1174,7 @@ STATIC INT32 InstallPackages(CONST CPM_PACKAGE_ID *Requested)
             break;
         }
 
-        BOOLEAN HadConflict = Plan->LastConflict >= 0;
-        BOOLEAN Build       = HadConflict && ReadBuildChoice();
-        if (Build && CPMBuild() != CPM_SUCCESS)
+        if (!CheckInstalledSymbols(&Project, CheckBuild))
         {
             BOOLEAN RestoredConfig = CPMFinishExplicitConfig(&BuildConfig, &BuildBackup, HadBuildConfig, FALSE);
             CPStringFree(&BuildConfig);
@@ -1168,17 +1184,13 @@ STATIC INT32 InstallPackages(CONST CPM_PACKAGE_ID *Requested)
                 break;
             }
             fputs(GetText(TEXT_BUILD_FAILED_PACKAGE_CHANGES_ROLLED_BACK), stderr);
-            if (Plan->LastConflict < 0 || !ChooseVersion(Plan, &Plan->Nodes[Plan->LastConflict], TRUE))
+            if (CheckBuild || Plan->LastConflict < 0 || !ChooseVersion(Plan, &Plan->Nodes[Plan->LastConflict], TRUE))
             {
                 break;
             }
             continue;
         }
 
-        if (HadConflict && !Build)
-        {
-            fputs(GetText(TEXT_BUILD_SKIPPED_KEEPING_PACKAGES_WITHOUT_CHECKING_COMPATIBILITY), stderr);
-        }
         CONST CPM_PACKAGE_NODE *Root = &Plan->Nodes[0];
         if (Requested && Root->Installed && !CPMRecordDependency(Root->Id.Author, Root->Id.Name, Root->Id.Version))
         {
@@ -1371,11 +1383,11 @@ INT32 CPMInfo(CSTRING8 Identity)
 }
 
 
-INT32 CPMPackage(CSTRING8 Identity, BOOLEAN Clone)
+INT32 CPMPackage(CSTRING8 Identity, BOOLEAN Clone, BOOLEAN CheckBuild)
 {
     if (!Identity && !Clone)
     {
-        return InstallPackages(NULLPTR);
+        return InstallPackages(NULLPTR, CheckBuild);
     }
     CPM_PACKAGE_ID Id = {0};
     INT32 Status = CPMResolveIdentity(Identity, FALSE, &Id);
@@ -1383,7 +1395,7 @@ INT32 CPMPackage(CSTRING8 Identity, BOOLEAN Clone)
     {
         return Status;
     }
-    return Clone ? ClonePackage(&Id) : InstallPackages(&Id);
+    return Clone ? ClonePackage(&Id) : InstallPackages(&Id, CheckBuild);
 }
 
 INT32 CPMRemove(CSTRING8 Identity)
